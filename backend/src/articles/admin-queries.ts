@@ -29,11 +29,19 @@ export type AdminRow = {
   featured: boolean;
   breaking: boolean;
   images: number;
+  reference?: string;
+  location?: string;
+  publisher?: string;
+  originalTitle?: string;
+  aiStatus?: string;
+  duplicates: number;
+  photo: "none" | "attached" | "confirmed" | "no_image_ok";
+  checks: { editorial: boolean; source: boolean; photoRights: boolean; publication: boolean };
 };
 
 const toRow = (a: ArticleDoc & { category?: { name?: { ta?: string; en?: string } } | null; submitter?: { name?: string } | null; assignedEditor?: { name?: string } | null }): AdminRow => ({
   id: String(a._id),
-  title: a.title?.en || a.title?.ta || "(untitled)",
+  title: a.title?.en || a.title?.ta || (a.external?.originalTitle ? `[original] ${a.external.originalTitle}` : "(untitled)"),
   titleTa: a.title?.ta || undefined,
   titleEn: a.title?.en || undefined,
   status: a.status as ArticleStatus,
@@ -50,9 +58,48 @@ const toRow = (a: ArticleDoc & { category?: { name?: { ta?: string; en?: string 
   featured: !!a.featured,
   breaking: !!a.breaking,
   images: (a.media?.length ?? 0) + (a.featuredImage && !(a.media ?? []).map(String).includes(String(a.featuredImage)) ? 1 : 0),
+  reference: a.reference ?? undefined,
+  location: a.location ?? undefined,
+  publisher: a.external?.publisher ?? undefined,
+  originalTitle: a.external?.originalTitle ?? undefined,
+  aiStatus: a.external?.ai?.status ?? undefined,
+  duplicates: a.external?.duplicateReviewed ? 0 : (a.external?.duplicates?.length ?? 0),
+  photo: photoState(a),
+  checks: {
+    editorial: !!a.checks?.editorial?.ok,
+    source: !!a.checks?.source?.ok,
+    photoRights: !!a.checks?.photoRights?.ok,
+    publication: !!a.checks?.publication?.ok,
+  },
 });
 
-export type AdminFilters = { q?: string; status?: string; source?: string; category?: string; lang?: string; assigned?: string; page?: number; queue?: boolean };
+function photoState(a: ArticleDoc): AdminRow["photo"] {
+  const img = a.featuredImage as unknown as { _id?: unknown; rights?: { confirmedAt?: Date } } | null | undefined;
+  if (!img) return a.noImageApproved ? "no_image_ok" : "none";
+  return img.rights?.confirmedAt ? "confirmed" : "attached";
+}
+
+export type AdminFilters = {
+  q?: string;
+  status?: string;
+  source?: string;
+  category?: string;
+  lang?: string;
+  assigned?: string;
+  page?: number;
+  queue?: boolean;
+  publisher?: string; // external news source id
+  reporter?: string; // submitter user id
+  location?: string;
+  from?: string; // ISO date (created on/after)
+  to?: string; // ISO date (created on/before)
+  aiStatus?: string;
+};
+
+const PRIVATE_DRAFTS = [
+  { source: { $in: ["community", "reporter"] }, status: "draft" },
+  { source: { $in: ["community", "reporter"] }, status: "archived", "submission.submittedAt": { $exists: false } },
+];
 
 export async function listAdminArticles(actor: Principal, f: AdminFilters) {
   await connectDB();
@@ -60,11 +107,20 @@ export async function listAdminArticles(actor: Principal, f: AdminFilters) {
   const filter: Filter = { deletedAt: { $exists: false } };
   const seeAll = can(actor, "articles.review") || can(actor, "articles.edit") || can(actor, "articles.publish");
   if (!seeAll) filter.$or = [{ createdBy: actor.id }, { submitter: actor.id }]; // reporters see their own work only
-  else filter.$nor = [{ source: "community", status: "draft" }, { source: "community", status: "archived", "submission.submittedAt": { $exists: false } }]; // authors' private drafts stay private
+  else filter.$nor = PRIVATE_DRAFTS; // authors' private drafts stay private
   if (f.queue) filter.status = { $in: IN_REVIEW_QUEUE };
   if (f.status) filter.status = f.status as ArticleStatus;
-  if (f.queue && f.source === undefined) filter.source = "community";
-  if (f.source === "community" || f.source === "staff") filter.source = f.source;
+  if (f.queue && f.source === undefined) filter.source = { $in: ["community", "reporter", "external"] };
+  if (f.source && ["community", "staff", "reporter", "external"].includes(f.source)) filter.source = f.source;
+  if (f.source === "moderated") filter.source = { $in: ["community", "reporter", "external"] };
+  if (f.publisher && oid(f.publisher)) filter["external.newsSource"] = oid(f.publisher);
+  if (f.reporter && oid(f.reporter)) filter.submitter = oid(f.reporter);
+  if (f.location) filter.location = new RegExp(escapeRegex(f.location.slice(0, 100)), "i");
+  if (f.aiStatus) filter["external.ai.status"] = f.aiStatus;
+  const range: Record<string, Date> = {};
+  if (f.from && !isNaN(Date.parse(f.from))) range.$gte = new Date(f.from);
+  if (f.to && !isNaN(Date.parse(f.to))) range.$lte = new Date(new Date(f.to).getTime() + 86_399_999);
+  if (Object.keys(range).length) filter.createdAt = range;
   if (f.category) {
     const c = await Category.findOne({ slug: f.category }).select("_id").lean();
     filter.category = c ? c._id : null;
@@ -74,7 +130,7 @@ export async function listAdminArticles(actor: Principal, f: AdminFilters) {
   if (f.assigned === "none") filter.assignedEditor = { $exists: false };
   if (f.q) {
     const rx = new RegExp(escapeRegex(f.q.slice(0, 100)), "i");
-    filter.$and = [{ $or: [{ "title.ta": rx }, { "title.en": rx }] }];
+    filter.$and = [{ $or: [{ "title.ta": rx }, { "title.en": rx }, { "external.originalTitle": rx }, { reference: rx }] }];
   }
   const page = Math.max(1, f.page ?? 1);
   const [rows, total] = await Promise.all([
@@ -85,6 +141,7 @@ export async function listAdminArticles(actor: Principal, f: AdminFilters) {
       .populate("category", "name")
       .populate("submitter", "name")
       .populate("assignedEditor", "name")
+      .populate("featuredImage", "rights")
       .lean(),
     Article.countDocuments(filter),
   ]);
@@ -98,7 +155,7 @@ export async function dashboardStats(actor: Principal) {
   const base = { deletedAt: { $exists: false } };
   const count = (extra: Filter) => Article.countDocuments({ ...base, ...extra });
   const [total, published, drafts, pending, changes, rejected, scheduled, users, active, suspended, activity] = await Promise.all([
-    count({ $nor: [{ source: "community", status: "draft" }] }),
+    count({ $nor: [{ source: { $in: ["community", "reporter"] }, status: "draft" }] }),
     count({ status: "published" }),
     count({ status: "draft", source: "staff" }),
     count({ status: { $in: ["submitted", "in_review"] } }),

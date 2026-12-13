@@ -6,6 +6,7 @@ import { attachUser, errorHandler, originGuard } from "./http";
 import { authRouter } from "./routes/auth";
 import { mediaDeliveryRouter, publicRouter } from "./routes/public";
 import { adminRouter, aiRouter, articlesRouter, cronRouter, mediaRouter } from "./routes/staff";
+import { moderationRouter, platformSettingsRouter, postersRouter, publicPlatformRouter, reporterRouter, reportersAdminRouter, sourcesRouter } from "./routes/platform";
 
 export function createApp() {
   const app = express();
@@ -44,11 +45,18 @@ export function createApp() {
   app.use(attachUser);
 
   app.use("/api/auth", authRouter);
+  app.use("/api/public", publicPlatformRouter); // verify/:token, report-config, submissions
   app.use("/api/public", publicRouter);
   app.use("/api/media", mediaDeliveryRouter); // GET /:id/:variant
   app.use("/api/media", mediaRouter); // POST/GET/PATCH ... (authenticated)
   app.use("/api/articles", articlesRouter);
   app.use("/api/ai", aiRouter);
+  app.use("/api/reporter", reporterRouter);
+  app.use("/api/admin/sources", sourcesRouter);
+  app.use("/api/admin/moderation", moderationRouter);
+  app.use("/api/admin/reporters", reportersAdminRouter);
+  app.use("/api/admin/platform-settings", platformSettingsRouter);
+  app.use("/api/admin/posters", postersRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/cron", cronRouter);
 

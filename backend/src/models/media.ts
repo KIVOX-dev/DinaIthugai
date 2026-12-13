@@ -20,6 +20,14 @@ const mediaSchema = new Schema(
     caption: { ta: { type: String, maxlength: 500 }, en: { type: String, maxlength: 500 } },
     alt: { ta: { type: String, maxlength: 300 }, en: { type: String, maxlength: 300 } },
     credit: { type: String, maxlength: 200 },
+    kind: { type: String, enum: ["image", "video", "document"], default: "image" }, // videos and documents are never served publicly
+    // Who holds the rights to this photograph, and whether an admin confirmed it may be published.
+    rights: {
+      source: { type: String, enum: ["publisher", "admin", "reporter", "public", "stock", "other"] },
+      note: { type: String, maxlength: 300 }, // e.g. photographer, licence number, agency
+      confirmedBy: { type: Schema.Types.ObjectId, ref: "User" },
+      confirmedAt: Date,
+    },
     origin: { type: String, enum: ["dinamalar", "partner"], index: true }, // set on images imported from a partner feed; these are purged after IMPORTED_MEDIA_DAYS
     // Public delivery is only allowed once an article using it is publicly visible.
     visibility: { type: String, enum: ["private", "public"], default: "private", index: true },

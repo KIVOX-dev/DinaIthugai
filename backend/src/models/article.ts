@@ -1,5 +1,5 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
-import { STATUSES } from "../shared/article-states";
+import { ARTICLE_SOURCES, STATUSES } from "../shared/article-states";
 
 const L = (max: number) => ({ ta: { type: String, trim: true, maxlength: max }, en: { type: String, trim: true, maxlength: max } });
 const LBody = { ta: { type: String, maxlength: 200_000 }, en: { type: String, maxlength: 200_000 } };
@@ -22,7 +22,7 @@ const articleSchema = new Schema(
     location: { type: String, maxlength: 200 },
     edition: { type: String, maxlength: 80 },
 
-    source: { type: String, enum: ["staff", "community"], default: "staff", index: true },
+    source: { type: String, enum: ARTICLE_SOURCES, default: "staff", index: true },
     author: { type: Schema.Types.ObjectId, ref: "User", index: true }, // byline (staff profile)
     authorName: { type: String, maxlength: 150 }, // free-text byline override
     submitter: { type: Schema.Types.ObjectId, ref: "User", index: true },
@@ -35,6 +35,58 @@ const articleSchema = new Schema(
     media: [{ type: Schema.Types.ObjectId, ref: "MediaAsset" }], // every image referenced by the body
 
     importedFrom: { url: { type: String, maxlength: 500 } }, // internal only (dedupe of partner imports); never exposed publicly
+
+    // External newspaper articles: the permitted original, kept for the admin comparison screen and never shown publicly.
+    external: {
+      newsSource: { type: Schema.Types.ObjectId, ref: "NewsSource", index: true },
+      publisher: { type: String, maxlength: 120 },
+      originalTitle: { type: String, maxlength: 400 },
+      originalUrl: { type: String, maxlength: 500 },
+      originalPublishedAt: Date,
+      originalText: { type: String, maxlength: 20_000 }, // the authorised extract (plain paragraphs, "\n\n"-separated)
+      originalCategory: { type: String, maxlength: 120 },
+      originalLocation: { type: String, maxlength: 200 },
+      inputHash: { type: String, maxlength: 64, index: true }, // sha256 of the text sent to the AI: identical stories reuse the cached rewrite
+      ai: {
+        status: { type: String, enum: ["pending", "processing", "done", "failed", "manual", "skipped_duplicate"] },
+        provider: String,
+        model: String,
+        attempts: { type: Number, default: 0 },
+        error: { type: String, maxlength: 300 },
+        at: Date,
+        cachedFrom: { type: Schema.Types.ObjectId, ref: "Article" },
+      },
+      duplicates: [
+        {
+          _id: false,
+          article: { type: Schema.Types.ObjectId, ref: "Article" },
+          score: Number,
+          reason: { type: String, maxlength: 120 },
+        },
+      ],
+      duplicateReviewed: { type: Boolean, default: false },
+    },
+
+    // Separate verification checks for moderated content (editorial, source, photo rights, publication).
+    checks: {
+      editorial: { ok: Boolean, by: { type: Schema.Types.ObjectId, ref: "User" }, at: Date, note: { type: String, maxlength: 500 } },
+      source: { ok: Boolean, by: { type: Schema.Types.ObjectId, ref: "User" }, at: Date, note: { type: String, maxlength: 500 } },
+      photoRights: { ok: Boolean, by: { type: Schema.Types.ObjectId, ref: "User" }, at: Date, note: { type: String, maxlength: 500 } },
+      publication: { ok: Boolean, by: { type: Schema.Types.ObjectId, ref: "User" }, at: Date, note: { type: String, maxlength: 500 } },
+    },
+    noImageApproved: { type: Boolean, default: false }, // admin explicitly allowed publishing without a photograph
+
+    // Public / reporter submission extras.
+    reference: { type: String, maxlength: 40 }, // PUB-2026-00001 for public submissions
+    trackingCodeHash: { type: String, select: false }, // public status lookup secret (sha256)
+    contributor: {
+      name: { type: String, maxlength: 120 },
+      phone: { type: String, maxlength: 30 },
+      email: { type: String, maxlength: 254 },
+      anonymous: { type: Boolean, default: false },
+    },
+    incident: { date: Date, time: { type: String, maxlength: 10 } },
+    attachments: [{ type: Schema.Types.ObjectId, ref: "MediaAsset" }], // videos & supporting documents (never public)
     sources: [{ _id: false, label: { type: String, maxlength: 200 }, url: { type: String, maxlength: 500 } }],
     credits: { type: String, maxlength: 400 },
     canonicalUrl: { type: String, maxlength: 500 },
@@ -77,6 +129,8 @@ articleSchema.index({ "slug.ta": 1 }, { unique: true, partialFilterExpression: {
 articleSchema.index({ "slug.en": 1 }, { unique: true, partialFilterExpression: { "slug.en": { $type: "string" } } });
 // A partner story can be imported only once, even if two import runs overlap.
 articleSchema.index({ "importedFrom.url": 1 }, { unique: true, partialFilterExpression: { "importedFrom.url": { $type: "string" } } });
+articleSchema.index({ reference: 1 }, { unique: true, partialFilterExpression: { reference: { $type: "string" } } });
+articleSchema.index({ source: 1, status: 1, createdAt: -1 }); // moderation dashboard
 articleSchema.index({ status: 1, publishedAt: -1 }); // public latest feed
 articleSchema.index({ status: 1, scheduledAt: 1 }); // scheduler
 articleSchema.index({ category: 1, status: 1, publishedAt: -1 });

@@ -1,5 +1,6 @@
 import type { Locale } from "@/lib/shared/i18n";
 import type { Role } from "@/lib/shared/permissions";
+import type { ArticleSource } from "@/lib/shared/article-states";
 
 /** Shapes returned by the backend API (kept in sync by hand; they are plain JSON). */
 export type Principal = {
@@ -110,7 +111,7 @@ export type MediaItem = { id: string; url: string; thumb: string; caption: { ta?
 export type EditArticle = {
   id: string;
   status: string;
-  source: "staff" | "community";
+  source: ArticleSource;
   revision: number;
   lockedRevision?: number;
   preferredLanguage: "ta" | "en";

@@ -58,7 +58,9 @@ export function ArticleTable({ data, base, params, queue }: { data: AdminList; b
             <select name="source" defaultValue={params.source ?? ""} className={`${field} mt-1 block`}>
               <option value="">All</option>
               <option value="staff">Staff</option>
-              <option value="community">Community</option>
+              <option value="external">External newspaper</option>
+              <option value="reporter">Registered reporter</option>
+              <option value="community">Public submission</option>
             </select>
           </label>
         )}

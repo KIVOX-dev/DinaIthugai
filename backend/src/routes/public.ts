@@ -152,6 +152,7 @@ mediaDeliveryRouter.get("/:id/:variant", async (req, res) => {
   if (!r) return void res.status(404).end();
   res.setHeader("Content-Type", r.contentType);
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (r.download) res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(r.download)}`);
   res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   res.setHeader("Cache-Control", r.public ? "public, max-age=86400, stale-while-revalidate=604800" : "private, no-store");
   res.send(r.body);

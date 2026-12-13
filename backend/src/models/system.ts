@@ -76,6 +76,29 @@ const settingsSchema = new Schema<any>(
     },
     uploads: { maxMb: { type: Number, default: 8 }, allowedTypes: { type: [String], default: ["image/jpeg", "image/png", "image/webp"] } },
     ai: { enabled: { type: Boolean, default: true }, hourlyLimitPerUser: { type: Number, default: 30 } },
+    // Public news & incident reports (no account needed).
+    publicSubmissions: {
+      enabled: { type: Boolean, default: true },
+      allowAnonymous: { type: Boolean, default: true },
+      requireContact: { type: Boolean, default: false },
+      maxFiles: { type: Number, default: 6 },
+    },
+    // Digital press ID card.
+    pressCard: {
+      orgName: { type: String, default: "DINAIDHIGAI" },
+      orgAddress: { type: String, default: "" },
+      orgPhone: { type: String, default: "" },
+      orgWebsite: { type: String, default: "" },
+      numberFormat: { type: String, default: "DINA-{YYYY}-{SEQ4}" },
+      validityMonths: { type: Number, default: 12 },
+      signatoryMediaId: { type: Schema.Types.ObjectId, ref: "MediaAsset" },
+      signatoryName: { type: String, default: "" },
+      signatoryTitle: { type: String, default: "Authorised Signatory" },
+      disclaimer: {
+        type: String,
+        default: "Organisational press credential issued by DINAIDHIGAI. Not a government accreditation or police authorisation.",
+      },
+    },
     registrationOpen: { type: Boolean, default: true },
     maintenanceMode: { type: Boolean, default: false },
     maintenanceMessage: { ta: String, en: String },
@@ -105,11 +128,25 @@ export interface SettingsDoc {
   submissions: { enabled: boolean; requireVerifiedEmail: boolean; maxImagesPerArticle: number; minWords: number; rules?: L };
   uploads: { maxMb: number; allowedTypes: string[] };
   ai: { enabled: boolean; hourlyLimitPerUser: number };
+  publicSubmissions?: { enabled: boolean; allowAnonymous: boolean; requireContact: boolean; maxFiles: number };
+  pressCard?: PressCardSettings;
   registrationOpen: boolean;
   maintenanceMode: boolean;
   maintenanceMessage?: L;
   breakingBanner: { enabled: boolean; label: L };
 }
+export type PressCardSettings = {
+  orgName: string;
+  orgAddress: string;
+  orgPhone: string;
+  orgWebsite: string;
+  numberFormat: string;
+  validityMonths: number;
+  signatoryMediaId?: mongoose.Types.ObjectId | null;
+  signatoryName: string;
+  signatoryTitle: string;
+  disclaimer: string;
+};
 export const SiteSettings = model<SettingsDoc>("SiteSettings", settingsSchema);
 
 /* ---------- advertisements ---------- */

@@ -1,21 +1,17 @@
 /**
- * Imports Dinamalar's Coimbatore district news (with the story photo) into the newspaper.
+ * Reads Dinamalar's licensed sections into the external news verification queue (text only, no photographs).
  * Used with Dinamalar's permission for the Coimbatore section only — keep SECTIONS limited to what has been agreed.
  * The original URL is kept in a hidden field (importedFrom) only to avoid importing a story twice.
  */
 import { connectDB } from "../db";
 import { env } from "../env";
-import { Article, ArticleRevision, Category, EditorialReview, MediaAsset, User } from "../models";
+import { Article, ArticleRevision, Category, EditorialReview, MediaAsset } from "../models";
 import { invalidatePublic } from "../articles/cache";
-import { saveArticle, transitionArticle } from "../articles/service";
-import { removeAssetObjects, uploadImage } from "../services/media";
-import { toPrincipal } from "../services/auth";
-import { wordCount } from "../text";
-import { paraphraseNews } from "../ai/rewrite";
+import { removeAssetObjects } from "../services/media";
+import type { IncomingStory } from "./pipeline";
 
 const ORIGIN = "https://www.dinamalar.com";
 const UA = "DinaIdhigaiBot/1.0 (+licensed Coimbatore news import)";
-const BYLINE = "தின இதிகை செய்திக் குழு";
 
 /** Dinamalar listing path -> our category slug. */
 export const SECTIONS: { path: string; category: string; name: { ta: string; en: string }; parent?: string; origin?: string; exclude?: RegExp }[] = [
@@ -38,8 +34,8 @@ export const SECTIONS: { path: string; category: string; name: { ta: string; en:
 /** Dinamalar has no politics section: Tamil Nadu stories about parties, ministers, elections etc. go to our Politics category. */
 export const POLITICS = /முதல்வர்|அமைச்சர்|துணை முதல்|திமுக|தி\.மு\.க|அதிமுக|அ\.தி\.மு\.க|பா\.ஜ|பாஜ|காங்கிரஸ்|தவெக|த\.வெ\.க|நாம் தமிழர்|பா\.ம\.க|பாமக|விசிக|கம்யூனிஸ்ட்|எம்\.எல்\.ஏ|எம்\.பி\.|சட்டசபை|சட்டப்பேரவை|தேர்தல்|அரசியல்|கட்சி|ஸ்டாலின்|உதயநிதி|பழனிசாமி|அண்ணாமலை|விஜய்|சீமான்|ஆளுநர்|கவர்னர்|எதிர்க்கட்சி|சபாநாயகர்/;
 
-/** Only sections listed in DINAMALAR_SECTIONS run; everything else stays off until the partner has agreed to it. */
-const licensed = () => new Set(env().DINAMALAR_SECTIONS.split(",").map((s) => s.trim()).filter(Boolean));
+/** Default licensed sections for the seeded Dinamalar source (admins change them under External news sources). */
+export const licensedDefaults = () => env().DINAMALAR_SECTIONS.split(",").map((s) => s.trim()).filter(Boolean);
 
 export async function ensureCategory(s: (typeof SECTIONS)[number]) {
   const found = await Category.findOne({ slug: s.category });
@@ -93,155 +89,72 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export type ImportResult = { checked: number; imported: number; skipped: number; failed: number; errors: string[] };
 
-let running = false;
-let lastRun: { startedAt: Date; finishedAt?: Date; result?: ImportResult; error?: string } | null = null;
+/** Live counters for one source run (see import/sources.ts). */
+export type RunCtx = {
+  result: { checked: number; imported: number; skipped: number; duplicates: number; failed: number; aiFailed: number; errors: string[] };
+  ingest: (story: IncomingStory) => Promise<void>;
+  isKnown: (url: string) => Promise<boolean>;
+};
 
-/** Whether an import is in progress, and how the most recent one went (in-memory; resets when the server restarts). */
-export function importStatus() {
-  return { running, lastRun };
-}
-
-export async function importDinamalar(opts: { limit?: number; publish?: boolean } = {}): Promise<ImportResult> {
-  if (running) return { checked: 0, imported: 0, skipped: 0, failed: 0, errors: ["an import is already running"] };
-  running = true;
-  lastRun = { startedAt: new Date() };
-  try {
-    const result = await runImport(opts);
-    lastRun.result = result;
-    return result;
-  } catch (e) {
-    lastRun.error = (e as Error).message;
-    throw e;
-  } finally {
-    lastRun.finishedAt = new Date();
-    running = false;
-  }
-}
-
-async function runImport(opts: { limit?: number; publish?: boolean }): Promise<ImportResult> {
-  await connectDB();
-  const limit = opts.limit ?? 10;
-  const publish = opts.publish ?? true;
-  const adminDoc = await User.findOne({ role: "admin", accountStatus: "active" }).sort({ createdAt: 1 });
-  if (!adminDoc) throw new Error("No active admin account to attribute imported articles to.");
-  const actor = toPrincipal(adminDoc);
-  const result: ImportResult = { checked: 0, imported: 0, skipped: 0, failed: 0, errors: [] };
-
-  let aiFailures = 0; // consecutive stories the AI could not reword
-  const allowed = licensed();
+/**
+ * Reads the licensed Dinamalar sections configured on the source and hands every new story to the ingestion pipeline,
+ * which queues it for admin verification. No photograph is downloaded and nothing is published here.
+ */
+export async function runDinamalarSource(source: { sections: string[]; perRun: number; endpoint?: string }, ctx: RunCtx) {
+  const allowed = new Set(source.sections);
   for (const section of SECTIONS.filter((s) => allowed.has(s.category))) {
     const cat = await ensureCategory(section);
     const origin = section.origin ?? ORIGIN;
-    const links = parseListing(await (await get(origin + section.path)).text(), section.path).filter((l) => !section.exclude?.test(l));
-    let imported = 0; // `limit` applies per section so every district gets its share
+    let links: string[];
+    try {
+      links = parseListing(await (await get(origin + section.path)).text(), section.path).filter((l) => !section.exclude?.test(l));
+    } catch (e) {
+      ctx.result.errors.push(`listing ${section.category}: ${(e as Error).message}`);
+      continue;
+    }
+    let taken = 0; // perRun applies per section so every district gets its share
     for (const link of links) {
-      if (imported >= limit) break;
-      result.checked++;
+      if (taken >= source.perRun) break;
       const url = origin + link;
+      ctx.result.checked++;
+      if (await ctx.isKnown(url)) {
+        ctx.result.skipped++;
+        continue;
+      }
       try {
-        if (await Article.exists({ "importedFrom.url": url })) {
-          result.skipped++;
-          continue;
-        }
         await sleep(800); // be gentle with their servers
         const story = parseStory(await (await get(url)).text(), url);
         if (!story) {
-          result.failed++;
+          ctx.result.failed++;
           continue;
         }
-        // Too old to keep: it would be removed again by purgeImportedArticles, so do not spend AI / storage on it.
         if (story.publishedAt && !isNaN(+story.publishedAt) && +story.publishedAt < Date.now() - IMPORTED_ARTICLE_DAYS * 86_400_000) {
-          result.skipped++;
-          continue;
-        }
-        // Lightly reword with AI first (same facts, similar words). Nothing is saved unless the AI succeeded, so the site
-        // never carries unreworded partner text, and a failed story is simply retried on the next run.
-        let { title, paragraphs } = story;
-        let reworded = false;
-        for (let attempt = 1; attempt <= 2 && !reworded; attempt++) {
-          try {
-            const r = await paraphraseNews(story.title, story.paragraphs);
-            title = r.title;
-            paragraphs = r.paragraphs;
-            reworded = true;
-            aiFailures = 0;
-          } catch (e) {
-            if (attempt === 2) result.errors.push(`ai ${story.id}: ${(e as Error).message}`);
-          }
-        }
-        if (!reworded) {
-          result.skipped++;
-          // The AI's daily quota is probably used up: stop instead of hammering it for every remaining story.
-          if (++aiFailures >= 3) {
-            result.errors.push("stopped early: the AI provider kept failing (daily limit?)");
-            return result;
-          }
-          continue;
-        }
-        let featuredImage: string | undefined;
-        if (story.imageUrl) {
-          try {
-            const buf = Buffer.from(await (await get(`${story.imageUrl}?im=Resize,width=1600`)).arrayBuffer());
-            const media = await uploadImage(actor, { buffer: buf, name: `dinamalar-${story.id}.jpg` }, { alt: { ta: story.title } }, { skipRateLimit: true }); // trusted server-side import
-            featuredImage = media.id;
-            await MediaAsset.updateOne({ _id: media.id }, { $set: { origin: "dinamalar" } });
-          } catch (e) {
-            result.errors.push(`image ${story.id}: ${(e as Error).message}`);
-          }
-        }
-        if (!featuredImage) {
-          result.skipped++; // every story on the site carries a photo
+          ctx.result.skipped++;
           continue;
         }
         const storyCat =
-          section.category === "tamil-nadu" && POLITICS.test(`${title} ${paragraphs[0] ?? ""}`)
+          section.category === "tamil-nadu" && POLITICS.test(`${story.title} ${story.paragraphs[0] ?? ""}`)
             ? await ensureCategory({ path: "", category: "politics", name: { ta: "அரசியல்", en: "Politics" } })
             : cat;
-        const body = paragraphs.map((p) => `<p>${esc(p)}</p>`).join("");
-        const saved = await saveArticle(actor, null, {
-          title: { ta: title, en: "" },
-          subtitle: { ta: "", en: "" },
-          excerpt: { ta: paragraphs[0].slice(0, 280), en: "" },
-          body: { ta: body, en: "" },
-          preferredLanguage: "ta",
-          category: String(storyCat._id),
-          location: section.name.ta,
-          featuredImage,
-          featuredCaption: { ta: "", en: "" },
-          authorName: BYLINE,
-          authorId: String(adminDoc._id),
-        });
-        try {
-          await Article.updateOne({ _id: saved.id }, { $set: { "importedFrom.url": url } });
-        } catch (e) {
-          if ((e as { code?: number }).code === 11000) {
-            // another run imported this story first: drop our copy (and its photo)
-            await Article.deleteOne({ _id: saved.id });
-            if (featuredImage) {
-              const m = await MediaAsset.findById(featuredImage);
-              if (m) {
-                await removeAssetObjects(m);
-                await MediaAsset.deleteOne({ _id: m._id });
-              }
-            }
-            result.skipped++;
-            continue;
-          }
-          throw e;
-        }
-        if (publish && reworded && wordCount(body) > 0) {
-          await transitionArticle(actor, saved.id, "published");
-          if (story.publishedAt && !isNaN(+story.publishedAt)) await Article.updateOne({ _id: saved.id }, { $set: { publishedAt: story.publishedAt } });
-        }
-        result.imported++;
-        imported++;
+        await ctx.ingest({ url, title: story.title, paragraphs: story.paragraphs, publishedAt: story.publishedAt, categoryId: storyCat._id, categoryName: section.name.ta, location: section.parent === "tamil-nadu" ? section.name.ta : undefined });
+        taken++;
       } catch (e) {
-        result.failed++;
-        result.errors.push(`${link}: ${(e as Error).message}`);
+        ctx.result.failed++;
+        ctx.result.errors.push(`${link}: ${(e as Error).message}`);
       }
     }
   }
-  return result;
+}
+
+/** Manual / script entry point: runs the Dinamalar source now (queued for review, never published). */
+export async function importDinamalar(opts: { limit?: number } = {}) {
+  const { runSourceByKey } = await import("./sources");
+  return runSourceByKey("dinamalar", "manual", opts.limit);
+}
+
+export async function importStatus() {
+  const { sourceStatus } = await import("./sources");
+  return sourceStatus("dinamalar");
 }
 
 /** How long imported (fetched) Dinamalar stories stay on the site. Articles written by staff are never touched. */
@@ -261,6 +174,8 @@ export async function purgeImportedArticles(days = IMPORTED_ARTICLE_DAYS) {
   const old = await Article.find({
     "importedFrom.url": { $type: "string" },
     deletedAt: { $exists: false },
+    // External stories an admin verified and approved are newsroom work now: retention only clears the unreviewed queue.
+    $nor: [{ source: "external", status: { $in: ["approved", "scheduled", "published", "unpublished"] } }],
     $or: [{ publishedAt: { $lt: cutoff } }, { publishedAt: { $exists: false }, createdAt: { $lt: cutoff } }, { publishedAt: null, createdAt: { $lt: cutoff } }],
   })
     .select("_id featuredImage media")
@@ -279,7 +194,7 @@ export async function purgeImportedArticles(days = IMPORTED_ARTICLE_DAYS) {
       { _id: a._id },
       {
         $set: { deletedAt: new Date(), status: "archived", media: [] },
-        $unset: { body: 1, excerpt: 1, subtitle: 1, searchText: 1, featuredImage: 1, featuredCredit: 1, featuredCaption: 1, seoTitle: 1, seoDescription: 1 },
+        $unset: { body: 1, excerpt: 1, subtitle: 1, searchText: 1, featuredImage: 1, featuredCredit: 1, featuredCaption: 1, seoTitle: 1, seoDescription: 1, "external.originalText": 1 },
       },
     );
     removed++;

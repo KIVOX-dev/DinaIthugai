@@ -7,7 +7,8 @@ import { getSettings } from "../services/settings";
 import { syncMediaVisibility } from "../services/media";
 import { articleInputSchema, flattenIssues, reasonSchema, type ArticleInput } from "../validation/schemas";
 import { htmlToText, mediaIdsInBody, plain, sanitizeBody, slugify, truncate, wordCount } from "../text";
-import { AUTHOR_EDITABLE, REASON_REQUIRED, checkTransition, type ArticleStatus } from "../shared/article-states";
+import { AUTHOR_EDITABLE, REASON_REQUIRED, checkTransition, isModerated, type ArticleSource, type ArticleStatus } from "../shared/article-states";
+import { assertApprovable, assertPublishable } from "../moderation/gate";
 import { invalidatePublic } from "./cache";
 
 type Lang = "ta" | "en";
@@ -21,7 +22,8 @@ export function canView(actor: Principal | null, a: Pick<ArticleDoc, "submitter"
   if (!actor) return false;
   if (isOwner(actor, a)) return true;
   if (!isStaff(actor)) return false;
-  if (a.source === "community" && (a.status === "draft" || (a.status === "archived" && !a.submission?.submittedAt))) return false;
+  // Private drafts of reporters and the public stay private until they are submitted.
+  if ((a.source === "community" || a.source === "reporter") && (a.status === "draft" || (a.status === "archived" && !a.submission?.submittedAt))) return false;
   return can(actor, "articles.review") || can(actor, "articles.edit") || can(actor, "articles.approve") || can(actor, "articles.publish");
 }
 
@@ -35,7 +37,7 @@ export function canEdit(actor: Principal | null, a: Pick<ArticleDoc, "submitter"
 
 /* ----------------------------------- slugs ---------------------------------- */
 
-async function uniqueSlug(lang: Lang, base: string, excludeId?: unknown) {
+export async function uniqueSlug(lang: Lang, base: string, excludeId?: unknown) {
   const root = base || "article";
   let candidate = root;
   for (let n = 2; n < 200; n++) {
@@ -203,15 +205,24 @@ export async function saveArticle(actor: Principal, id: string | null, raw: unkn
   const contentChanged = !a || JSON.stringify([a.title, a.body, a.subtitle, a.excerpt]) !== JSON.stringify([fields.title, fields.body, fields.subtitle, fields.excerpt]);
 
   const slugClash = () => new ServiceError("conflict", "That URL slug is already taken. Choose another.", { slug: "v.slug_taken" });
+  if (a && isModerated(a.source) && (a.status === "published" || a.status === "scheduled") && String(a.featuredImage ?? "") !== String(input.featuredImage ?? "")) {
+    if (!input.featuredImage) {
+      if (!a.noImageApproved) throw new ServiceError("conflict", "Unpublish the article before removing its photograph.");
+    } else {
+      const m = await MediaAsset.findById(input.featuredImage).select("rights").lean();
+      if (!m?.rights?.confirmedAt) throw new ServiceError("conflict", "Confirm the new photograph's usage rights in the verification panel before using it on a published article.");
+    }
+  }
   if (!a) {
-    const source = staff && can(actor, "articles.create") ? "staff" : "community";
+    const source: ArticleSource = staff && can(actor, "articles.create") ? "staff" : actor.role === "reporter" ? "reporter" : "community";
+    if (source === "reporter") await assertActiveReporter(actor);
     try {
       a = (await Article.create({
         ...expandDotted(fields),
         source,
         status: "draft",
         createdBy: actor.id,
-        submitter: source === "community" ? actor.id : undefined,
+        submitter: source !== "staff" ? actor.id : undefined,
         author: source === "staff" ? actor.id : undefined,
         revision: 1,
       })) as unknown as LiveArticle;
@@ -281,7 +292,7 @@ export async function transitionArticle(actor: Principal | null, id: string, to:
     return { id, status: to, changed: false };
   }
 
-  const verdict = checkTransition({ from, to, source: a.source as "staff" | "community", actor, isOwner: isOwner(actor, a), system: opts.system });
+  const verdict = checkTransition({ from, to, source: a.source as ArticleSource, actor, isOwner: isOwner(actor, a), system: opts.system });
   if (!verdict.ok) throw new ServiceError(verdict.code === "forbidden" ? "forbidden" : "conflict", verdict.message);
 
   let reason: string | undefined;
@@ -299,17 +310,27 @@ export async function transitionArticle(actor: Principal | null, id: string, to:
   if (to === "submitted") {
     if (!isStaff(actor) && settings.submissions?.requireVerifiedEmail && !actor?.emailVerified) throw forbidden("Verify your email address before submitting.");
     if (a.source === "community" && !settings.submissions?.enabled) throw new ServiceError("unavailable", "Article submissions are currently closed.");
+    if (a.source === "reporter" && actor && !isStaff(actor)) await assertActiveReporter(actor);
     const pref = (a.preferredLanguage as Lang) ?? "ta";
     if (!a.title?.[pref] || !a.languageAvailability?.[pref]) throw invalid("Add a title and the article text in your preferred language.", { body: "v.required" });
-    if (a.source === "community") {
+    if (a.source === "community" || a.source === "reporter") {
       if (!a.submission?.declaration) throw invalid("You must confirm that you own or may submit this content.", { declaration: "v.declaration" });
-      const min = settings.submissions?.minWords ?? 80;
+      const min = a.source === "community" ? (settings.submissions?.minWords ?? 80) : 0;
       if (wordCount(a.body?.[pref]) < min) throw invalid(`The article must contain at least ${min} words.`, { body: "v.min_words" });
       if (!a.category) throw invalid("Choose a category.", { category: "v.required" });
     }
     set.lockedRevision = a.revision;
     set["submission.submittedAt"] = now;
     unset["submission.reviewNote"] = 1;
+  }
+  // Moderated content needs its separate verification checks before approval / publication (system scheduler included).
+  if (to === "approved" && isModerated(a.source) && from !== "scheduled") {
+    assertApprovable(a);
+    set["checks.publication"] = { ok: true, by: actor?.id, at: now, note: reason };
+  }
+  if ((to === "published" || to === "scheduled") && isModerated(a.source) && !(opts.system && from === "scheduled")) await assertPublishable(a);
+  if (isModerated(a.source) && (to === "in_review" || to === "changes_requested" || to === "rejected") && a.checks?.publication?.ok) {
+    set["checks.publication"] = { ok: false, by: actor?.id, at: now, note: "Reopened" };
   }
   if (to === "published" || to === "scheduled") {
     if (!a.category) throw invalid("Choose a category before publishing.", { category: "v.required" });
@@ -364,7 +385,7 @@ export async function transitionArticle(actor: Principal | null, id: string, to:
   await audit(actor ?? { id: "system", role: "system" }, `article.${to}`, { type: "article", id }, { from, system: !!opts.system });
 
   const notice = NOTICE[to];
-  if (notice && a.submitter && a.source === "community") {
+  if (notice && a.submitter && (a.source === "community" || a.source === "reporter")) {
     await notify(String(a.submitter), {
       type: notice.type,
       title: notice.title,
@@ -508,4 +529,11 @@ export async function publishDueScheduled(now = new Date()) {
     }
   }
   return { due: due.length, published };
+}
+
+/** Reporters may only file stories while their reporter status and press ID are in good standing. */
+async function assertActiveReporter(actor: Principal) {
+  const { reporterStanding } = await import("../reporters/service");
+  const st = await reporterStanding(actor.id);
+  if (!st.ok) throw forbidden(st.message);
 }

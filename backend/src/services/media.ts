@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { connectDB, oid } from "../db";
 import { env } from "../env";
-import { Article, MediaAsset, type MediaDoc } from "../models";
+import { Article, MediaAsset, Poster, PosterTemplate, ReporterApplication, SiteSettings, type MediaDoc } from "../models";
 import { can, isStaff } from "../shared/permissions";
 import { getStorage, getStorageFor } from "../storage";
 import { ImageRejected, processImage } from "../storage/image";
@@ -25,6 +25,9 @@ export type MediaDTO = {
   size: number;
   originalName?: string;
   createdAt: string;
+  kind: "image" | "video" | "document";
+  mime: string;
+  rights?: { source?: string; note?: string; confirmed: boolean };
 };
 
 export const toMediaDTO = (m: MediaDoc): MediaDTO => ({
@@ -40,7 +43,60 @@ export const toMediaDTO = (m: MediaDoc): MediaDTO => ({
   size: m.size,
   originalName: m.originalName ?? undefined,
   createdAt: m.createdAt.toISOString(),
+  kind: (m.kind ?? "image") as MediaDTO["kind"],
+  mime: m.mime,
+  rights: m.rights?.source ? { source: m.rights.source ?? undefined, note: m.rights.note ?? undefined, confirmed: !!m.rights.confirmedAt } : undefined,
 });
+
+/* ---------------------------- videos & supporting documents ---------------------------- */
+
+const FILE_TYPES: { mime: string; ext: string; kind: "video" | "document"; test: (b: Buffer) => boolean }[] = [
+  { mime: "video/mp4", ext: "mp4", kind: "video", test: (b) => b.subarray(4, 8).toString("latin1") === "ftyp" && !/^qt/.test(b.subarray(8, 12).toString("latin1")) },
+  { mime: "video/quicktime", ext: "mov", kind: "video", test: (b) => b.subarray(4, 8).toString("latin1") === "ftyp" && /^qt/.test(b.subarray(8, 12).toString("latin1")) },
+  { mime: "video/webm", ext: "webm", kind: "video", test: (b) => b.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) },
+  { mime: "application/pdf", ext: "pdf", kind: "document", test: (b) => b.subarray(0, 5).toString("latin1") === "%PDF-" },
+];
+
+/** Identifies a video/document by its leading bytes (never by the client's declared type or file name). */
+export function sniffFile(buf: Buffer) {
+  return FILE_TYPES.find((t) => t.test(buf)) ?? null;
+}
+
+export const MAX_VIDEO_MB = 60;
+export const MAX_DOC_MB = 10;
+
+/**
+ * Stores a video or PDF as a private asset. These are evidence for moderators only: the delivery route never serves
+ * them publicly and always as a download.
+ */
+export async function uploadFileAsset(ownerId: string, file: { buffer: Buffer; name?: string }) {
+  await connectDB();
+  const t = sniffFile(file.buffer);
+  if (!t) throw new ServiceError("invalid", "Only MP4, MOV or WebM videos and PDF documents are accepted.", { file: "v.upload_type" });
+  const max = (t.kind === "video" ? MAX_VIDEO_MB : MAX_DOC_MB) * 1048576;
+  if (file.buffer.length > max) throw new ServiceError("invalid", "That file is too large.", { file: "v.upload_too_large" });
+  const d = new Date();
+  const key = `files/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${crypto.randomBytes(16).toString("hex")}.${t.ext}`;
+  const storage = getStorage();
+  try {
+    await storage.put(key, file.buffer, t.mime);
+  } catch {
+    throw new ServiceError("unavailable", "The file could not be stored. Please try again.");
+  }
+  const doc = await MediaAsset.create({
+    owner: ownerId,
+    key,
+    storage: storage.kind,
+    kind: t.kind,
+    mime: t.mime,
+    size: file.buffer.length,
+    originalName: file.name ? plain(file.name).slice(0, 200) : undefined,
+    sha256: crypto.createHash("sha256").update(file.buffer).digest("hex"),
+    variants: [{ name: "orig", key, size: file.buffer.length, mime: t.mime }],
+    visibility: "private",
+  });
+  return toMediaDTO(doc.toObject() as MediaDoc);
+}
 
 function newKeyPrefix() {
   const d = new Date();
@@ -171,8 +227,15 @@ export async function cleanupUnusedMedia(olderThanHours = 24) {
   const cutoff = new Date(Date.now() - olderThanHours * 3600_000);
   const candidates = await MediaAsset.find({ createdAt: { $lt: cutoff }, article: { $exists: false } }).limit(500);
   let removed = 0;
+  const settings = await SiteSettings.findOne({ key: "site" }).select("logoMediaId pressCard.signatoryMediaId").lean();
+  const pinned = new Set([settings?.logoMediaId, settings?.pressCard?.signatoryMediaId].filter(Boolean).map(String));
   for (const m of candidates) {
-    const inUse = await Article.exists({ $or: [{ featuredImage: m._id }, { media: m._id }] });
+    if (pinned.has(String(m._id))) continue;
+    const inUse =
+      (await Article.exists({ $or: [{ featuredImage: m._id }, { media: m._id }, { attachments: m._id }] })) ||
+      (await PosterTemplate.exists({ image: m._id })) ||
+      (await Poster.exists({ output: m._id })) ||
+      (await ReporterApplication.exists({ photo: m._id }));
     if (inUse) continue;
     await removeAssetObjects(m);
     await MediaAsset.deleteOne({ _id: m._id });
@@ -181,7 +244,7 @@ export async function cleanupUnusedMedia(olderThanHours = 24) {
   return { removed };
 }
 
-export type DeliveryResult = { body: Buffer; contentType: string; public: boolean };
+export type DeliveryResult = { body: Buffer; contentType: string; public: boolean; download?: string };
 
 /**
  * Authorisation for media delivery.
@@ -193,7 +256,8 @@ export async function getMediaForDelivery(id: string, variant: string, viewer: P
   if (!_id) return null;
   const m = await MediaAsset.findOne({ _id, deletedAt: { $exists: false } }).lean();
   if (!m) return null;
-  const isPublic = m.visibility === "public";
+  const isFile = (m.kind ?? "image") !== "image";
+  const isPublic = m.visibility === "public" && !isFile; // videos and documents are never public
   if (!isPublic) {
     const ok = !!viewer && (String(m.owner) === viewer.id || can(viewer, "articles.review") || can(viewer, "articles.edit") || can(viewer, "media.manage"));
     if (!ok) return "forbidden";
@@ -202,6 +266,7 @@ export async function getMediaForDelivery(id: string, variant: string, viewer: P
   const key = v?.key ?? m.key;
   const obj = await getStorageFor(m.storage as "b2" | "local").get(key);
   if (!obj) return null;
+  if (isFile) return { body: obj.body, contentType: m.mime, public: false, download: m.originalName || `file.${m.mime.split("/")[1]}` };
   return { body: obj.body, contentType: "image/webp", public: isPublic };
 }
 
@@ -209,7 +274,7 @@ export async function listMedia(actor: Principal, opts: { page?: number; q?: str
   await connectDB();
   if (!can(actor, "media.manage") && !opts.mine) throw forbidden();
   const page = Math.max(1, opts.page ?? 1);
-  const filter: Record<string, unknown> = { deletedAt: { $exists: false } };
+  const filter: Record<string, unknown> = { deletedAt: { $exists: false }, kind: { $nin: ["video", "document"] } };
   if (opts.mine || !can(actor, "media.manage")) filter.owner = actor.id;
   if (opts.q) filter.$or = [{ originalName: new RegExp(opts.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }, { credit: new RegExp(opts.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }];
   const [items, total] = await Promise.all([

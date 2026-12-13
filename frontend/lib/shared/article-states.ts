@@ -13,7 +13,65 @@ export const STATUSES = [
   "archived",
 ] as const;
 export type ArticleStatus = (typeof STATUSES)[number];
-export type ArticleSource = "staff" | "community";
+/**
+ * Where an article came from. Only "staff" articles may be published without moderation:
+ * - external:  fetched from an authorised newspaper source and reworded by AI
+ * - reporter:  filed by a verified DINAIDHIGAI reporter
+ * - community: sent in by a member of the public (signed in or through the public report form)
+ */
+export const ARTICLE_SOURCES = ["staff", "external", "reporter", "community"] as const;
+export type ArticleSource = (typeof ARTICLE_SOURCES)[number];
+export const isModerated = (source: ArticleSource | string | null | undefined) => source !== "staff";
+
+export const SOURCE_LABELS: Record<ArticleSource, { en: string; ta: string }> = {
+  staff: { en: "Staff", ta: "செய்திக் குழு" },
+  external: { en: "External newspaper", ta: "வெளி நாளிதழ்" },
+  reporter: { en: "Registered reporter", ta: "பதிவு பெற்ற செய்தியாளர்" },
+  community: { en: "Public submission", ta: "பொதுமக்கள் சமர்ப்பிப்பு" },
+};
+
+/** The four separate checks a moderated article needs before it can be published. One never stands in for another. */
+export const VERIFICATION_CHECKS = ["editorial", "source", "photoRights", "publication"] as const;
+export type VerificationCheck = (typeof VERIFICATION_CHECKS)[number];
+export const CHECK_LABELS: Record<VerificationCheck, string> = {
+  editorial: "Editorial verification",
+  source: "Reporter / source verification",
+  photoRights: "Photograph rights verification",
+  publication: "Publication approval",
+};
+
+/** Moderation status names used on the moderation dashboard (mapped from the article state machine). */
+export const MODERATION_LABELS: Partial<Record<ArticleStatus, string>> = {
+  submitted: "Pending review",
+  in_review: "Under verification",
+  changes_requested: "Awaiting additional information",
+  approved: "Approved",
+  rejected: "Rejected",
+  published: "Published",
+  unpublished: "Unpublished",
+};
+
+/** What a member of the public sees when tracking a submission: never internal notes. */
+export function publicSubmissionStatus(status: ArticleStatus): { key: string; en: string; ta: string } {
+  switch (status) {
+    case "draft":
+    case "submitted":
+      return { key: "pending_review", en: "Pending review", ta: "பரிசீலனைக்காகக் காத்திருக்கிறது" };
+    case "in_review":
+      return { key: "under_verification", en: "Under verification", ta: "சரிபார்ப்பில் உள்ளது" };
+    case "changes_requested":
+      return { key: "info_required", en: "Additional information required", ta: "கூடுதல் தகவல் தேவை" };
+    case "approved":
+    case "scheduled":
+      return { key: "approved", en: "Approved", ta: "ஒப்புதல் அளிக்கப்பட்டது" };
+    case "published":
+      return { key: "published", en: "Published", ta: "வெளியிடப்பட்டது" };
+    case "rejected":
+    case "archived":
+    case "unpublished":
+      return { key: "rejected", en: "Not published", ta: "வெளியிடப்படவில்லை" };
+  }
+}
 
 /** Documented state machine: from -> allowed targets. */
 export const TRANSITIONS: Record<ArticleStatus, ArticleStatus[]> = {
@@ -78,12 +136,12 @@ export function checkTransition(ctx: TransitionCtx): TransitionResult {
   if (!TRANSITIONS[from]?.includes(to)) {
     return { ok: false, code: "invalid_transition", message: `Cannot move an article from "${from}" to "${to}".` };
   }
-  // Community submissions can never skip moderation.
-  if (source === "community" && (to === "published" || to === "scheduled") && from === "draft") {
-    return { ok: false, code: "community_needs_approval", message: "Community submissions must be reviewed and approved first." };
+  // External, reporter and public submissions can never skip moderation.
+  if (isModerated(source) && (to === "published" || to === "scheduled") && from === "draft") {
+    return { ok: false, code: "community_needs_approval", message: "Submitted and imported articles must be reviewed and approved first." };
   }
-  if (source === "community" && to === "approved" && from === "draft") {
-    return { ok: false, code: "community_needs_approval", message: "Community submissions must be reviewed first." };
+  if (isModerated(source) && to === "approved" && from === "draft") {
+    return { ok: false, code: "community_needs_approval", message: "Submitted and imported articles must be reviewed first." };
   }
   if (system && from === "scheduled" && to === "published") return { ok: true };
 

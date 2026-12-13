@@ -12,8 +12,9 @@ import { deleteAd, deleteCategory, listAds, listTags, saveAd, saveCategory, save
 import { addUserNote, adminRevokeSessions, adminTriggerReset, adminUpdateUser, adminVerifyEmail, exportUsersCsv, getUserDetail, listUsers, processDeletion, setAccountStatus, setPublicAuthor, setRoleAndPermissions } from "../services/users";
 import { runAiAssist } from "../ai/rewrite";
 import { refreshHeadlinesIfDue } from "../ai/headlines";
-import { importDinamalar, importStatus, purgeImportedArticles, purgeImportedMedia } from "../import/dinamalar";
-import { importPartners, partnerImportStatus } from "../import/partners";
+import { purgeImportedArticles, purgeImportedMedia } from "../import/dinamalar";
+import { anyRunning, runDueSources } from "../import/sources";
+import { processRewriteBacklog } from "../import/pipeline";
 import { getSettings } from "../services/settings";
 import { ServiceError } from "../services/common";
 import { param, requirePerm, requireStaff, requireUser, user } from "../http";
@@ -102,7 +103,24 @@ adminRouter.use(requireStaff);
 adminRouter.get("/stats", async (req, res) => res.json(await dashboardStats(user(req))));
 adminRouter.get("/articles", async (req, res) => {
   const q = req.query as Record<string, string | undefined>;
-  res.json(await listAdminArticles(user(req), { q: q.q, status: q.status, source: q.source, category: q.category, lang: q.lang, assigned: q.assigned, page: Number(q.page) || 1, queue: q.queue === "1" }));
+  res.json(
+    await listAdminArticles(user(req), {
+      q: q.q,
+      status: q.status,
+      source: q.source,
+      category: q.category,
+      lang: q.lang,
+      assigned: q.assigned,
+      page: Number(q.page) || 1,
+      queue: q.queue === "1",
+      publisher: q.publisher,
+      reporter: q.reporter,
+      location: q.location,
+      from: q.from,
+      to: q.to,
+      aiStatus: q.aiStatus,
+    }),
+  );
 });
 adminRouter.get("/editors", async (req, res) => res.json({ items: await listEditors(user(req)) }));
 adminRouter.get("/authors", async (req, res) => res.json({ items: await listAuthors(user(req)) }));
@@ -206,32 +224,28 @@ cronRouter.all("/publish-scheduled", async (req, res) => {
   const d = await purgeImportedMedia();
   // The daily AI headline refresh can outlast the hosting gateway's request timeout, so it runs after the reply.
   void refreshHeadlinesIfDue();
+  // A couple of external stories whose AI rewrite is still pending (never published by this; they stay in the queue).
+  if (!anyRunning()) void processRewriteBacklog(2).catch((e) => console.error("[import] backlog failed", (e as Error).message));
   res.json({ ...r, mediaRemoved: c.removed, importedArticlesRemoved: old.removed, importedMediaRemoved: d.removed, headlines: "checked in background" });
 });
 
-// The imports (fetch, AI rewording, photo upload per story) take longer than the hosting gateway's request timeout,
-// so they are started here and finish in the background: Dinamalar first, then the RSS feeds.
-// The reply reports how the previous run went. /import-dinamalar is kept as an alias for older workflow files.
+// Imports (fetch + AI rewording per story) take longer than the hosting gateway's request timeout, so they run in the
+// background. Every enabled, licensed source whose interval has passed is run; stories go to the verification queue
+// and are never published automatically. /import-dinamalar is kept as an alias for older workflow files.
 const startImports = async (req: Request, res: Response) => {
   const secret = env().CRON_SECRET;
   const given = req.headers.authorization?.replace(/^Bearer /, "");
   if (!secret || given !== secret) throw new ServiceError("unauthorized", "Unauthorized");
-  const dinamalar = importStatus();
-  const feeds = partnerImportStatus();
-  if (dinamalar.running || feeds.running) return void res.status(202).json({ started: false, reason: "an import is already running", dinamalar, feeds });
+  if (anyRunning()) return void res.status(202).json({ started: false, reason: "an import is already running" });
   void (async () => {
     try {
-      console.log("[import] dinamalar", JSON.stringify(await importDinamalar({ limit: 1 })));
+      console.log("[import] sources", JSON.stringify(await runDueSources("cron")));
+      console.log("[import] backlog", JSON.stringify(await processRewriteBacklog(5)));
     } catch (e) {
-      console.error("[import] dinamalar failed", (e as Error).message);
-    }
-    try {
-      console.log("[import] feeds", JSON.stringify(await importPartners()));
-    } catch (e) {
-      console.error("[import] feeds failed", (e as Error).message);
+      console.error("[import] failed", (e as Error).message);
     }
   })();
-  res.status(202).json({ started: true, previous: { dinamalar: dinamalar.lastRun, feeds: feeds.lastRun } });
+  res.status(202).json({ started: true });
 };
 cronRouter.all("/import-news", startImports);
 cronRouter.all("/import-dinamalar", startImports);

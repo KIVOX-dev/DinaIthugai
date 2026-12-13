@@ -28,6 +28,11 @@ export function ProfileLinks({ lang, user, labels, onNavigate }: { lang: string;
           {labels.notifications}
         </Link>
       </li>
+      <li>
+        <Link href={`/${lang}/reporter`} onClick={onNavigate} className={row}>
+          {lang === "ta" ? "செய்தியாளர் பகுதி" : "Reporter desk"}
+        </Link>
+      </li>
       {user.staff && (
         <li>
           <Link href="/admin" onClick={onNavigate} className={`${row} font-bold text-brand`}>

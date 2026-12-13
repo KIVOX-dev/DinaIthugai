@@ -79,8 +79,18 @@ export function Footer({ lang, settings, tree }: { lang: Locale; settings: SiteS
                 </li>
               ))}
               <li>
+                <Link href={`/${lang}/report`} className={link}>
+                  {lang === "ta" ? "செய்தி / புகார் அனுப்புங்கள்" : "Report news or an issue"}
+                </Link>
+              </li>
+              <li>
                 <Link href={`/${lang}/account/submit`} className={link}>
                   {t("nav.submit")}
+                </Link>
+              </li>
+              <li>
+                <Link href={`/${lang}/reporter`} className={link}>
+                  {lang === "ta" ? "செய்தியாளராகப் பதிவு செய்ய" : "Become a reporter"}
                 </Link>
               </li>
               <li>

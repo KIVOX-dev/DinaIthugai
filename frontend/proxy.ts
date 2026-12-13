@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const LOCALES = ["ta"];
-const PASS = ["/admin", "/api", "/_next", "/sitemap.xml", "/news-sitemap.xml", "/robots.txt", "/favicon.ico", "/rss", "/health"];
+const PASS = ["/admin", "/verify", "/api", "/_next", "/sitemap.xml", "/news-sitemap.xml", "/robots.txt", "/favicon.ico", "/rss", "/health"];
 
 // Tamil-only newspaper: every visitor gets the Tamil edition; legacy /en URLs redirect to /ta.
 function preferred(_req: NextRequest): string {
@@ -36,4 +36,5 @@ export function proxy(req: NextRequest) {
   return NextResponse.redirect(url);
 }
 
-export const config = { matcher: ["/((?!_next/static|_next/image).*)"] };
+// /api is excluded: a proxied request body is buffered and cut off at 10 MB, which would break video uploads.
+export const config = { matcher: ["/((?!api/|_next/static|_next/image).*)"] };

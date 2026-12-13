@@ -7,6 +7,7 @@ import { saveArticle, transitionArticle, publishDueScheduled } from "../../src/a
 import { getArticleForEdit, listAdminArticles } from "../../src/articles/admin-queries";
 import { getPublicArticle, getLatest, searchArticles } from "../../src/articles/queries";
 import { ServiceError } from "../../src/services/common";
+import { attachPhoto, setCheck } from "../../src/moderation/service";
 
 let storage: MemoryStorage;
 beforeAll(async () => {
@@ -130,10 +131,21 @@ describe("contributor submission -> review -> publication", () => {
     await saveArticle(author, saved.id, articleInput(cat, { featuredImage: media.id, body: { ta: "", en: body + "<p>The event took place on Sunday.</p>" } }));
     await transitionArticle(author, saved.id, "submitted");
 
+    // approval needs the editorial and source checks, recorded separately
+    await expect(transitionArticle(editor, saved.id, "approved")).rejects.toMatchObject({ code: "conflict" });
+    await setCheck(editor, saved.id, { check: "editorial", ok: true });
+    await expect(transitionArticle(editor, saved.id, "approved")).rejects.toMatchObject({ code: "conflict" });
+    await setCheck(editor, saved.id, { check: "source", ok: true });
+
     // editor without publish permission can approve but not publish; approval does not publish
     await transitionArticle(editor, saved.id, "approved");
     expect((await getLatest("en")).total).toBe(0);
     await expect(transitionArticle(editor, saved.id, "published")).rejects.toMatchObject({ code: "forbidden" });
+
+    // publishing needs the photograph's rights confirmed by an admin (attachment alone is not enough)
+    await expect(transitionArticle(admin, saved.id, "published")).rejects.toMatchObject({ code: "conflict" });
+    await attachPhoto(admin, saved.id, { mediaId: media.id, rightsSource: "public", confirmRights: true });
+    expect((await Article.findById(saved.id))?.checks?.publication?.ok).toBe(true);
 
     // admin publishes -> idempotent on retry, one notification
     await transitionArticle(admin, saved.id, "published");

@@ -37,6 +37,13 @@ const schema = z.object({
   AI_BASE_URL: z.string().optional(),
   AI_RATE_LIMIT_PER_HOUR: z.coerce.number().default(30),
 
+  // 32-byte key (hex or base64) used to encrypt reporter identity documents at rest. Required in production for uploads.
+  SECURE_DOC_KEY: z.string().optional(),
+  // Public base URL printed in press ID QR codes (defaults to APP_URL), e.g. https://dinaidhigai.in
+  VERIFY_BASE_URL: z.string().optional(),
+  // Font used for server-rendered press cards and posters (the site's Anek Tamil by default).
+  RENDER_FONT_FILE: z.string().optional(),
+
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
   SMTP_USER: z.string().optional(),

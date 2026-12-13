@@ -16,9 +16,11 @@ console.log("1/4 compile TypeScript");
 run("npm run build", root);
 
 console.log("2/4 stage files ->", out);
-for (const p of ["dist", "node_modules"]) rmSync(join(out, p), { recursive: true, force: true });
+for (const p of ["dist", "node_modules", "assets"]) rmSync(join(out, p), { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(join(root, "dist"), join(out, "dist"), { recursive: true });
+// fonts (Anek Tamil, the site's typeface) and the logo used to render press ID cards and posters
+cpSync(join(root, "assets"), join(out, "assets"), { recursive: true });
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const slim = {
   name: pkg.name,
@@ -41,7 +43,7 @@ const withEnv = process.argv.includes("--with-env");
 const siteArg = process.argv.indexOf("--site-url");
 const secrets = {};
 if (withEnv) {
-  const KEYS = ["MONGODB_URI", "MONGODB_DB", "MONGODB_DNS_SERVERS", "CRON_SECRET", "B2_ENDPOINT", "B2_REGION", "B2_BUCKET", "B2_KEY_ID", "B2_APPLICATION_KEY", "AI_PROVIDER", "AI_MODEL", "AI_API_KEYS", "AI_BASE_URL", "DINAMALAR_SECTIONS", "PARTNER_SOURCES", "PARTNER_PER_RUN", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM", "UPLOAD_MAX_MB"];
+  const KEYS = ["MONGODB_URI", "MONGODB_DB", "MONGODB_DNS_SERVERS", "CRON_SECRET", "B2_ENDPOINT", "B2_REGION", "B2_BUCKET", "B2_KEY_ID", "B2_APPLICATION_KEY", "AI_PROVIDER", "AI_MODEL", "AI_API_KEYS", "AI_BASE_URL", "DINAMALAR_SECTIONS", "PARTNER_SOURCES", "PARTNER_PER_RUN", "SECURE_DOC_KEY", "VERIFY_BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM", "UPLOAD_MAX_MB"];
   for (const line of readFileSync(join(root, ".env"), "utf8").split("\n")) {
     const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
     if (m && KEYS.includes(m[1]) && m[2]) secrets[m[1]] = m[2];

@@ -1,16 +1,7 @@
-/** Imports news stories from the configured RSS feeds (see PARTNERS), reworded with AI and published with their photo. */
-import { connectDB } from "../db";
-import { env } from "../env";
-import { Article, MediaAsset, User } from "../models";
-import { saveArticle, transitionArticle } from "../articles/service";
-import { removeAssetObjects, uploadImage } from "../services/media";
-import { toPrincipal } from "../services/auth";
-import { wordCount } from "../text";
-import { paraphraseNews } from "../ai/rewrite";
-import { IMPORTED_ARTICLE_DAYS, POLITICS, clean, ensureCategory, esc, sleep, type ImportResult } from "./dinamalar";
+/** RSS news sources: feed parsing, category mapping, and the source runner that queues stories for admin verification. */
+import { IMPORTED_ARTICLE_DAYS, POLITICS, clean, ensureCategory, sleep, type RunCtx } from "./dinamalar";
 
 const UA = "DinaIdhigaiBot/1.0";
-const BYLINE = "தின இதிகை செய்திக் குழு";
 
 export type PartnerKey = "hindutamil" | "timesnow" | "indianexpress" | "economictimes";
 export type Partner = { key: PartnerKey; feed: string; host: string; defaultCategory?: string };
@@ -24,7 +15,7 @@ export const PARTNERS: Partner[] = [
 ];
 
 /** Our categories (slug + names) that partner stories can land in. Sub-categories are the priority districts. */
-const CATEGORIES: Record<string, { ta: string; en: string; parent?: string }> = {
+export const CATEGORIES: Record<string, { ta: string; en: string; parent?: string }> = {
   "tamil-nadu": { ta: "தமிழ்நாடு", en: "Tamil Nadu" },
   coimbatore: { ta: "கோவை", en: "Coimbatore", parent: "tamil-nadu" },
   chennai: { ta: "சென்னை", en: "Chennai", parent: "tamil-nadu" },
@@ -158,153 +149,64 @@ async function get(url: string): Promise<Response> {
   return res;
 }
 
-const enabled = () => new Set(env().PARTNER_SOURCES.split(",").map((s) => s.trim()).filter(Boolean));
-
-let running = false;
-let lastRun: { startedAt: Date; finishedAt?: Date; result?: Record<string, ImportResult>; error?: string } | null = null;
-
-export function partnerImportStatus() {
-  return { running, lastRun };
-}
-
-/** Imports up to `perSource` new stories from every enabled partner feed. Never runs twice at once. */
-export async function importPartners(opts: { perSource?: number } = {}): Promise<Record<string, ImportResult>> {
-  if (running) return {};
-  running = true;
-  lastRun = { startedAt: new Date() };
-  try {
-    await connectDB();
-    const adminDoc = await User.findOne({ role: "admin", accountStatus: "active" }).sort({ createdAt: 1 });
-    if (!adminDoc) throw new Error("No active admin account to attribute imported articles to.");
-    const actor = toPrincipal(adminDoc);
-    const perSource = opts.perSource ?? env().PARTNER_PER_RUN;
-    const results: Record<string, ImportResult> = {};
-    let aiFailures = 0;
-    for (const partner of PARTNERS.filter((p) => enabled().has(p.key))) {
-      const result: ImportResult = { checked: 0, imported: 0, skipped: 0, failed: 0, errors: [] };
-      results[partner.key] = result;
-      let items: FeedItem[];
-      try {
-        items = parseFeed(await (await get(partner.feed)).text());
-      } catch (e) {
-        result.errors.push(`feed: ${(e as Error).message}`);
+/**
+ * Reads one RSS source into the external news verification queue. Only items on the source's own host are fetched;
+ * live blogs, horoscopes etc. are skipped by URL before any download. No photograph is downloaded, nothing is published.
+ */
+export async function runRssSource(source: { key: string; endpoint: string; host?: string; perRun: number; defaultCategory?: string }, ctx: RunCtx) {
+  const known = PARTNERS.find((p) => p.key === source.key);
+  const host = source.host || known?.host || new URL(source.endpoint).host;
+  const partner = { defaultCategory: source.defaultCategory || known?.defaultCategory };
+  const items = parseFeed(await (await get(source.endpoint)).text());
+  const cutoff = Date.now() - IMPORTED_ARTICLE_DAYS * 86_400_000;
+  let taken = 0;
+  for (const item of items) {
+    if (taken >= source.perRun) break;
+    let itemHost = "";
+    try {
+      itemHost = new URL(item.url).host;
+    } catch {
+      continue;
+    }
+    if (itemHost !== host) continue; // only the publisher's own articles
+    ctx.result.checked++;
+    try {
+      if (await ctx.isKnown(item.url)) {
+        ctx.result.skipped++;
         continue;
       }
-      const cutoff = Date.now() - IMPORTED_ARTICLE_DAYS * 86_400_000;
-      for (const item of items) {
-        if (result.imported >= perSource) break;
-        if (new URL(item.url).host !== partner.host) continue; // only the partner's own articles
-        result.checked++;
-        try {
-          if (await Article.exists({ "importedFrom.url": item.url })) {
-            result.skipped++;
-            continue;
-          }
-          if (item.publishedAt && item.publishedAt.getTime() < cutoff) {
-            result.skipped++;
-            continue;
-          }
-          // Cheap pre-check from the URL alone, so live blogs / horoscopes are not even downloaded.
-          if (RULES.slice(0, 2).some(([re]) => re.test(new URL(item.url).pathname))) {
-            result.skipped++;
-            continue;
-          }
-          await sleep(800); // be gentle with their servers
-          const story = parsePartnerArticle(await (await get(item.url)).text(), item.url);
-          if (!story || !story.paragraphs.length || !story.imageUrl) {
-            result.skipped++;
-            continue;
-          }
-          const slug = mapCategory(item.url, story.section, partner, `${story.title} ${story.paragraphs[0] ?? ""}`);
-          if (!slug) {
-            result.skipped++;
-            continue;
-          }
-          let title = story.title;
-          let paragraphs = story.paragraphs;
-          let reworded = false;
-          for (let attempt = 1; attempt <= 2 && !reworded; attempt++) {
-            try {
-              const r = await paraphraseNews(story.title, story.paragraphs);
-              title = r.title;
-              paragraphs = r.paragraphs;
-              reworded = true;
-              aiFailures = 0;
-            } catch (e) {
-              if (attempt === 2) result.errors.push(`ai ${item.url}: ${(e as Error).message}`);
-            }
-          }
-          if (!reworded) {
-            result.skipped++;
-            if (++aiFailures >= 3) {
-              result.errors.push("stopped early: the AI provider kept failing (daily limit?)");
-              return results;
-            }
-            continue;
-          }
-          let featuredImage: string | undefined;
-          try {
-            const buf = Buffer.from(await (await get(story.imageUrl)).arrayBuffer());
-            const media = await uploadImage(actor, { buffer: buf, name: `import-${Date.now()}.jpg` }, { alt: { ta: title } }, { skipRateLimit: true });
-            featuredImage = media.id;
-            await MediaAsset.updateOne({ _id: media.id }, { $set: { origin: "partner" } });
-          } catch (e) {
-            result.errors.push(`image ${item.url}: ${(e as Error).message}`);
-          }
-          if (!featuredImage) {
-            result.skipped++; // every story on the site carries a photo
-            continue;
-          }
-          const c = CATEGORIES[slug];
-          const cat = await ensureCategory({ path: "", category: slug, name: { ta: c.ta, en: c.en }, parent: c.parent });
-          const body = paragraphs.map((p) => `<p>${esc(p)}</p>`).join("");
-          const saved = await saveArticle(actor, null, {
-            title: { ta: title, en: "" },
-            subtitle: { ta: "", en: "" },
-            excerpt: { ta: paragraphs[0].slice(0, 280), en: "" },
-            body: { ta: body, en: "" },
-            preferredLanguage: "ta",
-            category: String(cat._id),
-            featuredImage,
-            featuredCaption: { ta: "", en: "" },
-            authorName: BYLINE,
-            authorId: String(adminDoc._id),
-          });
-          try {
-            await Article.updateOne({ _id: saved.id }, { $set: { "importedFrom.url": item.url } });
-          } catch (e) {
-            if ((e as { code?: number }).code === 11000) {
-              // imported by another run in the meantime: drop our copy and its photo
-              await Article.deleteOne({ _id: saved.id });
-              const m = await MediaAsset.findById(featuredImage);
-              if (m) {
-                await removeAssetObjects(m);
-                await MediaAsset.deleteOne({ _id: m._id });
-              }
-              result.skipped++;
-              continue;
-            }
-            throw e;
-          }
-          if (wordCount(body) > 0) {
-            await transitionArticle(actor, saved.id, "published");
-            const when = story.publishedAt ?? item.publishedAt;
-            if (when && !isNaN(+when)) await Article.updateOne({ _id: saved.id }, { $set: { publishedAt: when } });
-          }
-          result.imported++;
-        } catch (e) {
-          result.failed++;
-          result.errors.push(`${item.url}: ${(e as Error).message}`);
-        }
+      if (item.publishedAt && item.publishedAt.getTime() < cutoff) {
+        ctx.result.skipped++;
+        continue;
       }
+      if (RULES.slice(0, 2).some(([re]) => re.test(new URL(item.url).pathname))) {
+        ctx.result.skipped++;
+        continue;
+      }
+      await sleep(800); // be gentle with their servers
+      const story = parsePartnerArticle(await (await get(item.url)).text(), item.url);
+      if (!story || !story.paragraphs.length) {
+        ctx.result.skipped++;
+        continue;
+      }
+      const slug = mapCategory(item.url, story.section, partner, `${story.title} ${story.paragraphs[0] ?? ""}`);
+      if (!slug) {
+        ctx.result.skipped++;
+        continue;
+      }
+      const c = CATEGORIES[slug];
+      const cat = await ensureCategory({ path: "", category: slug, name: { ta: c.ta, en: c.en }, parent: c.parent });
+      await ctx.ingest({ url: item.url, title: story.title, paragraphs: story.paragraphs, publishedAt: story.publishedAt ?? item.publishedAt, categoryId: cat._id, categoryName: story.section });
+      taken++;
+    } catch (e) {
+      ctx.result.failed++;
+      ctx.result.errors.push(`${item.url}: ${(e as Error).message}`);
     }
-    lastRun.result = results;
-    return results;
-  } catch (e) {
-    lastRun.error = (e as Error).message;
-    throw e;
-  } finally {
-    lastRun.finishedAt = new Date();
-    running = false;
   }
+}
+
+/** Manual entry point kept for older callers: runs every enabled RSS source now. */
+export async function importPartners() {
+  const { runDueSources } = await import("./sources");
+  return runDueSources("manual", { kind: "rss", ignoreSchedule: true });
 }

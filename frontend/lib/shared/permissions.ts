@@ -19,14 +19,20 @@ export const PERMISSIONS = [
   "ai.rewrite",
   "settings.manage",
   "audit.view",
+  "sources.manage",
+  "reporters.manage",
+  "posters.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLES = ["reader", "contributor", "reporter", "editor", "admin", "super_admin"] as const;
 export type Role = (typeof ROLES)[number];
 
-/** Roles that may open /admin at all. */
-export const STAFF_ROLES: Role[] = ["reporter", "editor", "admin", "super_admin"];
+/**
+ * Roles that may open /admin at all. Verified reporters are not staff: they work from their own reporter dashboard,
+ * and every article they file is moderated like any other outside submission.
+ */
+export const STAFF_ROLES: Role[] = ["editor", "admin", "super_admin"];
 
 const editorBase: Permission[] = [
   "articles.create",
@@ -57,6 +63,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ai.rewrite",
     "settings.manage",
     "audit.view",
+    "sources.manage",
+    "reporters.manage",
+    "posters.manage",
   ],
   super_admin: [...PERMISSIONS],
 };
