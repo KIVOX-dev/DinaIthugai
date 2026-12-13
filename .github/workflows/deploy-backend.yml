@@ -49,22 +49,23 @@ jobs:
         working-directory: backend
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          MONGODB_DB: ${{ vars.MONGODB_DB || 'dinaidhigai' }}
+          MONGODB_DB: ${{ vars.MONGODB_DB || secrets.MONGODB_DB || 'dinaidhigai' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          B2_ENDPOINT: ${{ vars.B2_ENDPOINT }}
-          B2_REGION: ${{ vars.B2_REGION }}
-          B2_BUCKET: ${{ vars.B2_BUCKET }}
+          B2_ENDPOINT: ${{ vars.B2_ENDPOINT || secrets.B2_ENDPOINT }}
+          B2_REGION: ${{ vars.B2_REGION || secrets.B2_REGION }}
+          B2_BUCKET: ${{ vars.B2_BUCKET || secrets.B2_BUCKET }}
           B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-          AI_PROVIDER: ${{ vars.AI_PROVIDER || 'groq' }}
-          AI_MODEL: ${{ vars.AI_MODEL || 'openai/gpt-oss-120b' }}
+          AI_PROVIDER: ${{ vars.AI_PROVIDER || secrets.AI_PROVIDER || 'groq' }}
+          AI_MODEL: ${{ vars.AI_MODEL || secrets.AI_MODEL || 'openai/gpt-oss-120b' }}
           AI_API_KEYS: ${{ secrets.AI_API_KEYS }}
-          SMTP_HOST: ${{ vars.SMTP_HOST }}
-          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          SMTP_HOST: ${{ vars.SMTP_HOST || secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT || secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          EMAIL_FROM: ${{ vars.EMAIL_FROM }}
-          MONGODB_DNS_SERVERS: ${{ vars.MONGODB_DNS_SERVERS }}
+          EMAIL_FROM: ${{ vars.EMAIL_FROM || secrets.EMAIL_FROM }}
+          MONGODB_DNS_SERVERS: ${{ vars.MONGODB_DNS_SERVERS || secrets.MONGODB_DNS_SERVERS }}
+          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL }}
         run: |
           : > .env
           for k in MONGODB_URI MONGODB_DB CRON_SECRET B2_ENDPOINT B2_REGION B2_BUCKET B2_KEY_ID B2_APPLICATION_KEY AI_PROVIDER AI_MODEL AI_API_KEYS SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD EMAIL_FROM MONGODB_DNS_SERVERS; do
@@ -75,12 +76,14 @@ jobs:
           for k in MONGODB_URI CRON_SECRET B2_ENDPOINT B2_BUCKET B2_KEY_ID B2_APPLICATION_KEY AI_API_KEYS; do
             grep -q "^$k=" .env || missing="$missing $k"
           done
-          [ -n "${{ vars.SITE_URL }}" ] || missing="$missing SITE_URL(variable)"
+          [ -n "$SITE_URL" ] || missing="$missing SITE_URL"
           [ -z "$missing" ] || { echo "::error::Not set in GitHub (repo or .env environment):$missing"; exit 1; }
 
       - name: Build deploy package (compiled for linux-x64)
         working-directory: backend
-        run: npm run build:appsail -- --with-env --site-url "${{ vars.SITE_URL }}"
+        env:
+          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL }}
+        run: npm run build:appsail -- --with-env --site-url "$SITE_URL"
 
       - name: Install Catalyst CLI
         run: npm install -g zcatalyst-cli@1.28.0
