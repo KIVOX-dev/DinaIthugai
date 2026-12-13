@@ -12,7 +12,7 @@ import { deleteAd, deleteCategory, listAds, listTags, saveAd, saveCategory, save
 import { addUserNote, adminRevokeSessions, adminTriggerReset, adminUpdateUser, adminVerifyEmail, exportUsersCsv, getUserDetail, listUsers, processDeletion, setAccountStatus, setPublicAuthor, setRoleAndPermissions } from "../services/users";
 import { runAiAssist } from "../ai/rewrite";
 import { refreshHeadlinesIfDue } from "../ai/headlines";
-import { importDinamalar, purgeImportedMedia } from "../import/dinamalar";
+import { importDinamalar, importStatus, purgeImportedMedia } from "../import/dinamalar";
 import { getSettings } from "../services/settings";
 import { ServiceError } from "../services/common";
 import { param, requirePerm, requireStaff, requireUser, user } from "../http";
@@ -202,15 +202,23 @@ cronRouter.all("/publish-scheduled", async (req, res) => {
   const r = await publishDueScheduled();
   const c = await cleanupUnusedMedia();
   const d = await purgeImportedMedia();
-  const hl = await refreshHeadlinesIfDue();
-  res.json({ ...r, mediaRemoved: c.removed, importedMediaRemoved: d.removed, headlines: hl });
+  // The daily AI headline refresh can outlast the hosting gateway's request timeout, so it runs after the reply.
+  void refreshHeadlinesIfDue();
+  res.json({ ...r, mediaRemoved: c.removed, importedMediaRemoved: d.removed, headlines: "checked in background" });
 });
 
+// The import (fetch, AI rewording, photo upload per story) takes longer than the hosting gateway's request timeout,
+// so it is started here and finishes in the background. The reply reports the previous run's result.
 cronRouter.all("/import-dinamalar", async (req, res) => {
   const secret = env().CRON_SECRET;
   const given = req.headers.authorization?.replace(/^Bearer /, "");
   if (!secret || given !== secret) throw new ServiceError("unauthorized", "Unauthorized");
-  res.json(await importDinamalar({ limit: 1 }));
+  const before = importStatus();
+  if (before.running) return void res.status(202).json({ started: false, reason: "an import is already running", ...before });
+  importDinamalar({ limit: 1 })
+    .then((r) => console.log("[import-dinamalar] done", JSON.stringify(r)))
+    .catch((e) => console.error("[import-dinamalar] failed", (e as Error).message));
+  res.status(202).json({ started: true, previous: before.lastRun });
 });
 
 void User;

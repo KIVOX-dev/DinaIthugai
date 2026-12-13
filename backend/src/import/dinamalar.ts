@@ -94,13 +94,26 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export type ImportResult = { checked: number; imported: number; skipped: number; failed: number; errors: string[] };
 
 let running = false;
+let lastRun: { startedAt: Date; finishedAt?: Date; result?: ImportResult; error?: string } | null = null;
+
+/** Whether an import is in progress, and how the most recent one went (in-memory; resets when the server restarts). */
+export function importStatus() {
+  return { running, lastRun };
+}
 
 export async function importDinamalar(opts: { limit?: number; publish?: boolean } = {}): Promise<ImportResult> {
   if (running) return { checked: 0, imported: 0, skipped: 0, failed: 0, errors: ["an import is already running"] };
   running = true;
+  lastRun = { startedAt: new Date() };
   try {
-    return await runImport(opts);
+    const result = await runImport(opts);
+    lastRun.result = result;
+    return result;
+  } catch (e) {
+    lastRun.error = (e as Error).message;
+    throw e;
   } finally {
+    lastRun.finishedAt = new Date();
     running = false;
   }
 }
