@@ -1,2 +1,4 @@
 # Historical false positive: a throwaway password for automated test accounts (since disabled), replaced by a random per-run value.
 195ef7d24d49f64a22f1c22a3fa0e801dc12f0a0:frontend/tests/e2e/workflow.spec.ts:generic-api-key:20
+# False positive: the deploy workflow's B2 check passes the env var name (e.B2_APPLICATION_KEY), not a key.
+53d6a64743ffa977734783c33ca472e9489021b4:.github/workflows/deploy-backend.yml:generic-api-key:91

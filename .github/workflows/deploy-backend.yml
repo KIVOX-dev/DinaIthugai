@@ -88,7 +88,7 @@ jobs:
             const { S3Client, ListObjectsV2Command } = require("@aws-sdk/client-s3");
             const e = process.env;
             const c = new S3Client({ endpoint: e.B2_ENDPOINT, region: e.B2_REGION, forcePathStyle: true,
-              credentials: { accessKeyId: e.B2_KEY_ID, secretAccessKey: e.B2_APPLICATION_KEY } });
+              credentials: { accessKeyId: e.B2_KEY_ID, secretAccessKey: e.B2_APPLICATION_KEY } }); // gitleaks:allow (env var name, not a key)
             c.send(new ListObjectsV2Command({ Bucket: e.B2_BUCKET, MaxKeys: 1 }))
               .then(() => console.log("B2 OK: bucket", e.B2_BUCKET, "at", e.B2_ENDPOINT, "region", e.B2_REGION))
               .catch((err) => {
