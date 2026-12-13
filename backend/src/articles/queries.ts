@@ -138,7 +138,11 @@ export async function getHomepage(lang: Locale) {
   // (Coimbatore, Nilgiris, Tiruppur, Erode, Chennai by default) ahead of the rest. Recency is kept inside each group.
   const regions = new Set(settings.priorityRegions?.length ? settings.priorityRegions : ["coimbatore", "nilgiris", "tiruppur", "erode", "chennai"]);
   const inRegion = (c: ArticleCard) => !!c.category && regions.has(c.category.slug);
-  const tier = (c: ArticleCard) => (c.featured ? 0 : 2) + (inRegion(c) ? 0 : 1);
+  // Featured / priority-region stories only jump the queue while they are fresh (published within the last 2 days),
+  // otherwise an old featured or district story would hold the top slots for weeks over today's news.
+  const freshSince = Date.now() - 2 * 24 * 3600_000;
+  const isFresh = (c: ArticleCard) => !!c.publishedAt && new Date(c.publishedAt).getTime() >= freshSince;
+  const tier = (c: ArticleCard) => (isFresh(c) ? 0 : 4) + (c.featured ? 0 : 2) + (inRegion(c) ? 0 : 1);
   const ranked = [...new Map([...featured, ...latestPool].map((c) => [c.id, c])).values()];
   ranked.sort((a, b) => tier(a) - tier(b)); // stable: keeps priority / recency order within a tier
   const used = new Set<string>();

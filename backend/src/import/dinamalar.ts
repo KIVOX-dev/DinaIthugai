@@ -5,7 +5,7 @@
  */
 import { connectDB } from "../db";
 import { env } from "../env";
-import { Article, Category, MediaAsset, User } from "../models";
+import { Article, ArticleRevision, Category, EditorialReview, MediaAsset, User } from "../models";
 import { invalidatePublic } from "../articles/cache";
 import { saveArticle, transitionArticle } from "../articles/service";
 import { removeAssetObjects, uploadImage } from "../services/media";
@@ -149,6 +149,11 @@ async function runImport(opts: { limit?: number; publish?: boolean }): Promise<I
           result.failed++;
           continue;
         }
+        // Too old to keep: it would be removed again by purgeImportedArticles, so do not spend AI / storage on it.
+        if (story.publishedAt && !isNaN(+story.publishedAt) && +story.publishedAt < Date.now() - IMPORTED_ARTICLE_DAYS * 86_400_000) {
+          result.skipped++;
+          continue;
+        }
         // Lightly reword with AI first (same facts, similar words). Nothing is saved unless the AI succeeded, so the site
         // never carries unreworded partner text, and a failed story is simply retried on the next run.
         let { title, paragraphs } = story;
@@ -237,6 +242,47 @@ async function runImport(opts: { limit?: number; publish?: boolean }): Promise<I
     }
   }
   return result;
+}
+
+/** How long imported (fetched) Dinamalar stories stay on the site. Articles written by staff are never touched. */
+export const IMPORTED_ARTICLE_DAYS = 7;
+
+/**
+ * Removes imported Dinamalar stories older than IMPORTED_ARTICLE_DAYS: their photo is deleted from storage, their
+ * revisions and reviews are dropped, and the article is reduced to a hidden stub (deletedAt + source URL only) so the
+ * importer never fetches the same story again. Only articles carrying `importedFrom.url` are affected. Safe to rerun.
+ */
+export async function purgeImportedArticles(days = IMPORTED_ARTICLE_DAYS) {
+  await connectDB();
+  const cutoff = new Date(Date.now() - days * 86_400_000);
+  const old = await Article.find({
+    "importedFrom.url": { $type: "string" },
+    deletedAt: { $exists: false },
+    $or: [{ publishedAt: { $lt: cutoff } }, { publishedAt: { $exists: false }, createdAt: { $lt: cutoff } }, { publishedAt: null, createdAt: { $lt: cutoff } }],
+  })
+    .select("_id featuredImage media")
+    .limit(200)
+    .lean();
+  let removed = 0;
+  for (const a of old) {
+    const mediaIds = [a.featuredImage, ...((a.media as unknown[]) ?? [])].filter(Boolean);
+    // Only photos the importer brought in; anything an admin uploaded and attached is left alone.
+    for (const m of await MediaAsset.find({ _id: { $in: mediaIds }, origin: "dinamalar" })) {
+      await removeAssetObjects(m);
+      await MediaAsset.deleteOne({ _id: m._id });
+    }
+    await Promise.all([ArticleRevision.deleteMany({ article: a._id }), EditorialReview.deleteMany({ article: a._id })]);
+    await Article.updateOne(
+      { _id: a._id },
+      {
+        $set: { deletedAt: new Date(), status: "archived", media: [] },
+        $unset: { body: 1, excerpt: 1, subtitle: 1, searchText: 1, featuredImage: 1, featuredCredit: 1, featuredCaption: 1, seoTitle: 1, seoDescription: 1 },
+      },
+    );
+    removed++;
+  }
+  if (removed) await invalidatePublic();
+  return { removed };
 }
 
 /** How long imported Dinamalar photos are kept in storage. Admin-uploaded images are never touched. */
