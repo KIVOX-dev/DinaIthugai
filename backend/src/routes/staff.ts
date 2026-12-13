@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import { env } from "../env";
@@ -13,6 +13,7 @@ import { addUserNote, adminRevokeSessions, adminTriggerReset, adminUpdateUser, a
 import { runAiAssist } from "../ai/rewrite";
 import { refreshHeadlinesIfDue } from "../ai/headlines";
 import { importDinamalar, importStatus, purgeImportedArticles, purgeImportedMedia } from "../import/dinamalar";
+import { importPartners, partnerImportStatus } from "../import/partners";
 import { getSettings } from "../services/settings";
 import { ServiceError } from "../services/common";
 import { param, requirePerm, requireStaff, requireUser, user } from "../http";
@@ -208,18 +209,31 @@ cronRouter.all("/publish-scheduled", async (req, res) => {
   res.json({ ...r, mediaRemoved: c.removed, importedArticlesRemoved: old.removed, importedMediaRemoved: d.removed, headlines: "checked in background" });
 });
 
-// The import (fetch, AI rewording, photo upload per story) takes longer than the hosting gateway's request timeout,
-// so it is started here and finishes in the background. The reply reports the previous run's result.
-cronRouter.all("/import-dinamalar", async (req, res) => {
+// The imports (fetch, AI rewording, photo upload per story) take longer than the hosting gateway's request timeout,
+// so they are started here and finish in the background: Dinamalar first, then the RSS feeds.
+// The reply reports how the previous run went. /import-dinamalar is kept as an alias for older workflow files.
+const startImports = async (req: Request, res: Response) => {
   const secret = env().CRON_SECRET;
   const given = req.headers.authorization?.replace(/^Bearer /, "");
   if (!secret || given !== secret) throw new ServiceError("unauthorized", "Unauthorized");
-  const before = importStatus();
-  if (before.running) return void res.status(202).json({ started: false, reason: "an import is already running", ...before });
-  importDinamalar({ limit: 1 })
-    .then((r) => console.log("[import-dinamalar] done", JSON.stringify(r)))
-    .catch((e) => console.error("[import-dinamalar] failed", (e as Error).message));
-  res.status(202).json({ started: true, previous: before.lastRun });
-});
+  const dinamalar = importStatus();
+  const feeds = partnerImportStatus();
+  if (dinamalar.running || feeds.running) return void res.status(202).json({ started: false, reason: "an import is already running", dinamalar, feeds });
+  void (async () => {
+    try {
+      console.log("[import] dinamalar", JSON.stringify(await importDinamalar({ limit: 1 })));
+    } catch (e) {
+      console.error("[import] dinamalar failed", (e as Error).message);
+    }
+    try {
+      console.log("[import] feeds", JSON.stringify(await importPartners()));
+    } catch (e) {
+      console.error("[import] feeds failed", (e as Error).message);
+    }
+  })();
+  res.status(202).json({ started: true, previous: { dinamalar: dinamalar.lastRun, feeds: feeds.lastRun } });
+};
+cronRouter.all("/import-news", startImports);
+cronRouter.all("/import-dinamalar", startImports);
 
 void User;

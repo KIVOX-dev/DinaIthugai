@@ -1,9 +1,11 @@
-name: Import Dinamalar Coimbatore news
+name: Import news
 
-# Licensed import of Dinamalar's Coimbatore section (text + photo, credited and linked back). Runs hourly.
+# Imports fresh news every morning and evening (IST). Three runs per window because GitHub delays or drops
+# scheduled runs; stories already imported are skipped, so the extra runs cost almost nothing.
 on:
   schedule:
-    - cron: "15 * * * *"
+    # 06:00, 07:00, 08:00 and 17:00, 18:00, 19:00 IST (UTC+5:30)
+    - cron: "30 0,1,2,11,12,13 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -27,4 +29,5 @@ jobs:
           # Strip stray whitespace / line breaks from the pasted secret, the same way the deploy does.
           CRON_SECRET="$(printf '%s' "$CRON_SECRET" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           test -n "$CRON_SECRET" || { echo "::error::Repository secret CRON_SECRET is not set (must match the backend's CRON_SECRET)"; exit 1; }
-          curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $CRON_SECRET" "$BACKEND_URL/api/cron/import-dinamalar"
+          curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $CRON_SECRET" "$BACKEND_URL/api/cron/import-news"
+          echo

@@ -15,6 +15,10 @@ const schema = z.object({
   CRON_SECRET: z.string().optional(),
   // Which partner-import sections are licensed to run (comma-separated category slugs). Only add what the partner has agreed to.
   DINAMALAR_SECTIONS: z.string().default("coimbatore,nilgiris,tiruppur,erode,chennai,tamil-nadu,india,world,business,sports,education,cinema"),
+  // RSS feeds to import (comma-separated keys from src/import/partners.ts). Remove a key to stop that feed.
+  PARTNER_SOURCES: z.string().default("hindutamil,timesnow,indianexpress,economictimes"),
+  // Stories imported per feed per run.
+  PARTNER_PER_RUN: z.coerce.number().int().min(1).max(30).default(6),
 
   B2_ENDPOINT: z.string().optional(), // e.g. https://s3.us-west-004.backblazeb2.com
   B2_REGION: z.string().optional(), // e.g. us-west-004

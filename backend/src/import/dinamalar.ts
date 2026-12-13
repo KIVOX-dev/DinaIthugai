@@ -36,12 +36,12 @@ export const SECTIONS: { path: string; category: string; name: { ta: string; en:
 ];
 
 /** Dinamalar has no politics section: Tamil Nadu stories about parties, ministers, elections etc. go to our Politics category. */
-const POLITICS = /முதல்வர்|அமைச்சர்|துணை முதல்|திமுக|தி\.மு\.க|அதிமுக|அ\.தி\.மு\.க|பா\.ஜ|பாஜ|காங்கிரஸ்|தவெக|த\.வெ\.க|நாம் தமிழர்|பா\.ம\.க|பாமக|விசிக|கம்யூனிஸ்ட்|எம்\.எல்\.ஏ|எம்\.பி\.|சட்டசபை|சட்டப்பேரவை|தேர்தல்|அரசியல்|கட்சி|ஸ்டாலின்|உதயநிதி|பழனிசாமி|அண்ணாமலை|விஜய்|சீமான்|ஆளுநர்|கவர்னர்|எதிர்க்கட்சி|சபாநாயகர்/;
+export const POLITICS = /முதல்வர்|அமைச்சர்|துணை முதல்|திமுக|தி\.மு\.க|அதிமுக|அ\.தி\.மு\.க|பா\.ஜ|பாஜ|காங்கிரஸ்|தவெக|த\.வெ\.க|நாம் தமிழர்|பா\.ம\.க|பாமக|விசிக|கம்யூனிஸ்ட்|எம்\.எல்\.ஏ|எம்\.பி\.|சட்டசபை|சட்டப்பேரவை|தேர்தல்|அரசியல்|கட்சி|ஸ்டாலின்|உதயநிதி|பழனிசாமி|அண்ணாமலை|விஜய்|சீமான்|ஆளுநர்|கவர்னர்|எதிர்க்கட்சி|சபாநாயகர்/;
 
 /** Only sections listed in DINAMALAR_SECTIONS run; everything else stays off until the partner has agreed to it. */
 const licensed = () => new Set(env().DINAMALAR_SECTIONS.split(",").map((s) => s.trim()).filter(Boolean));
 
-async function ensureCategory(s: (typeof SECTIONS)[number]) {
+export async function ensureCategory(s: (typeof SECTIONS)[number]) {
   const found = await Category.findOne({ slug: s.category });
   if (found) return found;
   const parent = s.parent ? await Category.findOne({ slug: s.parent }) : null;
@@ -54,8 +54,8 @@ const decode = (s: string) =>
     .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
     .replace(/&([a-z]+);/gi, (m, n) => ENTITIES[n.toLowerCase()] ?? m);
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const clean = (s: string) => decode(s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const clean = (s: string) => decode(s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
 
 async function get(url: string): Promise<Response> {
   const res = await fetch(url, { headers: { "user-agent": UA, accept: "text/html,*/*", "accept-language": "ta,en;q=0.5" }, signal: AbortSignal.timeout(20_000) });
@@ -89,7 +89,7 @@ export function parseStory(html: string, url: string): Story | null {
   return { url, id, title, paragraphs, imageUrl: image, publishedAt: date ? new Date(date) : undefined };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export type ImportResult = { checked: number; imported: number; skipped: number; failed: number; errors: string[] };
 
@@ -247,6 +247,9 @@ async function runImport(opts: { limit?: number; publish?: boolean }): Promise<I
 /** How long imported (fetched) Dinamalar stories stay on the site. Articles written by staff are never touched. */
 export const IMPORTED_ARTICLE_DAYS = 7;
 
+/** Media origins set by the importers (Dinamalar and the partner feeds); only these photos are ever purged. */
+export const IMPORTED_ORIGINS = ["dinamalar", "partner"] as const;
+
 /**
  * Removes imported Dinamalar stories older than IMPORTED_ARTICLE_DAYS: their photo is deleted from storage, their
  * revisions and reviews are dropped, and the article is reduced to a hidden stub (deletedAt + source URL only) so the
@@ -267,7 +270,7 @@ export async function purgeImportedArticles(days = IMPORTED_ARTICLE_DAYS) {
   for (const a of old) {
     const mediaIds = [a.featuredImage, ...(a.media ?? [])].filter((x): x is NonNullable<typeof x> => !!x).map(String);
     // Only photos the importer brought in; anything an admin uploaded and attached is left alone.
-    for (const m of await MediaAsset.find({ _id: { $in: mediaIds }, origin: "dinamalar" })) {
+    for (const m of await MediaAsset.find({ _id: { $in: mediaIds }, origin: { $in: IMPORTED_ORIGINS } })) {
       await removeAssetObjects(m);
       await MediaAsset.deleteOne({ _id: m._id });
     }
@@ -297,7 +300,7 @@ export async function purgeImportedMedia(days = IMPORTED_MEDIA_DAYS) {
   // one-time backfill for images imported before the `origin` flag existed
   await MediaAsset.updateMany({ origin: { $exists: false }, originalName: /^dinamalar-\d+\.jpg$/ }, { $set: { origin: "dinamalar" } });
   const cutoff = new Date(Date.now() - days * 86_400_000);
-  const old = await MediaAsset.find({ origin: "dinamalar", createdAt: { $lt: cutoff } }).limit(200);
+  const old = await MediaAsset.find({ origin: { $in: IMPORTED_ORIGINS }, createdAt: { $lt: cutoff } }).limit(200);
   let removed = 0;
   for (const m of old) {
     await Article.updateMany({ $or: [{ featuredImage: m._id }, { media: m._id }] }, { $unset: { featuredImage: 1, featuredCredit: 1 }, $pull: { media: m._id } });
