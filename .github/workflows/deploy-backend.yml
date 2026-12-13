@@ -91,7 +91,17 @@ jobs:
       - name: Deploy to Catalyst AppSail
         env:
           CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}
-        run: catalyst deploy --only appsail:Dinaidhugai --token "$CATALYST_TOKEN"
+        # In CI the Catalyst CLI ignores .catalystrc and needs the project and environment ("org") ids passed in,
+        # so take them from the active project in .catalystrc.
+        run: |
+          read -r CATALYST_PROJECT_ID CATALYST_ORG < <(node -e '
+            const rc = JSON.parse(require("fs").readFileSync(".catalystrc", "utf8"));
+            const p = rc.projects.find((x) => x.idx === rc.actives.project);
+            const e = p.env.find((x) => x.idx === rc.actives.env);
+            console.log(p.id, e.id);')
+          export CATALYST_PROJECT_ID CATALYST_ORG
+          echo "Deploying to project $CATALYST_PROJECT_ID, environment $CATALYST_ORG"
+          catalyst deploy --only appsail:Dinaidhugai --token "$CATALYST_TOKEN"
 
       - name: Smoke test
         env:
