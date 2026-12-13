@@ -265,7 +265,7 @@ export async function purgeImportedArticles(days = IMPORTED_ARTICLE_DAYS) {
     .lean();
   let removed = 0;
   for (const a of old) {
-    const mediaIds = [a.featuredImage, ...((a.media as unknown[]) ?? [])].filter(Boolean);
+    const mediaIds = [a.featuredImage, ...(a.media ?? [])].filter((x): x is NonNullable<typeof x> => !!x).map(String);
     // Only photos the importer brought in; anything an admin uploaded and attached is left alone.
     for (const m of await MediaAsset.find({ _id: { $in: mediaIds }, origin: "dinamalar" })) {
       await removeAssetObjects(m);

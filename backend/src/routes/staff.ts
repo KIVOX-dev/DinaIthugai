@@ -12,7 +12,7 @@ import { deleteAd, deleteCategory, listAds, listTags, saveAd, saveCategory, save
 import { addUserNote, adminRevokeSessions, adminTriggerReset, adminUpdateUser, adminVerifyEmail, exportUsersCsv, getUserDetail, listUsers, processDeletion, setAccountStatus, setPublicAuthor, setRoleAndPermissions } from "../services/users";
 import { runAiAssist } from "../ai/rewrite";
 import { refreshHeadlinesIfDue } from "../ai/headlines";
-import { importDinamalar, importStatus, purgeImportedMedia } from "../import/dinamalar";
+import { importDinamalar, importStatus, purgeImportedArticles, purgeImportedMedia } from "../import/dinamalar";
 import { getSettings } from "../services/settings";
 import { ServiceError } from "../services/common";
 import { param, requirePerm, requireStaff, requireUser, user } from "../http";
@@ -201,10 +201,11 @@ cronRouter.all("/publish-scheduled", async (req, res) => {
   if (!secret || given !== secret) throw new ServiceError("unauthorized", "Unauthorized");
   const r = await publishDueScheduled();
   const c = await cleanupUnusedMedia();
+  const old = await purgeImportedArticles(); // fetched stories past their retention; staff articles are never touched
   const d = await purgeImportedMedia();
   // The daily AI headline refresh can outlast the hosting gateway's request timeout, so it runs after the reply.
   void refreshHeadlinesIfDue();
-  res.json({ ...r, mediaRemoved: c.removed, importedMediaRemoved: d.removed, headlines: "checked in background" });
+  res.json({ ...r, mediaRemoved: c.removed, importedArticlesRemoved: old.removed, importedMediaRemoved: d.removed, headlines: "checked in background" });
 });
 
 // The import (fetch, AI rewording, photo upload per story) takes longer than the hosting gateway's request timeout,
