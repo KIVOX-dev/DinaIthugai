@@ -46,7 +46,7 @@ if (withEnv) {
     const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
     if (m && KEYS.includes(m[1]) && m[2]) secrets[m[1]] = m[2];
   }
-  if (siteArg > -1) {
+  if (siteArg > -1 && /^https?:\/\//.test(process.argv[siteArg + 1] ?? "")) {
     secrets.FRONTEND_URL = process.argv[siteArg + 1];
     secrets.APP_URL = process.argv[siteArg + 1];
   }
