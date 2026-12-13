@@ -65,7 +65,7 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM || secrets.EMAIL_FROM }}
           MONGODB_DNS_SERVERS: ${{ vars.MONGODB_DNS_SERVERS || secrets.MONGODB_DNS_SERVERS }}
-          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL }}
+          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL || 'https://dina-ithugai.vercel.app' }}
         run: |
           : > .env
           for k in MONGODB_URI MONGODB_DB CRON_SECRET B2_ENDPOINT B2_REGION B2_BUCKET B2_KEY_ID B2_APPLICATION_KEY AI_PROVIDER AI_MODEL AI_API_KEYS SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD EMAIL_FROM MONGODB_DNS_SERVERS; do
@@ -82,7 +82,7 @@ jobs:
       - name: Build deploy package (compiled for linux-x64)
         working-directory: backend
         env:
-          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL }}
+          SITE_URL: ${{ vars.SITE_URL || secrets.SITE_URL || 'https://dina-ithugai.vercel.app' }}
         run: npm run build:appsail -- --with-env --site-url "$SITE_URL"
 
       - name: Install Catalyst CLI
