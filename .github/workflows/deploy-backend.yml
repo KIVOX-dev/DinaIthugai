@@ -91,6 +91,8 @@ jobs:
       - name: Deploy to Catalyst AppSail
         env:
           CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}
+          # The project lives in Zoho's India data centre (console.catalyst.zoho.in); the CLI defaults to the US one.
+          CATALYST_ACTIVE_DC: in
         # In CI the Catalyst CLI ignores .catalystrc and needs the project and environment ("org") ids passed in,
         # so take them from the active project in .catalystrc.
         run: |
