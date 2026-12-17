@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import mongoose from "mongoose";
+import { getSettings } from "../../src/services/settings";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The AI provider is replaced by a controllable fake: the tests never call a real model.
@@ -311,6 +313,18 @@ describe("public submissions", () => {
 
     // named submissions need contact details
     await expect(createPublicSubmission({ ...input, anonymous: "false", name: "Ravi" }, [], "10.0.0.3")).rejects.toMatchObject({ code: "invalid" });
+  });
+});
+
+describe("settings", () => {
+  it("fills newer defaults into a settings document created before they existed", async () => {
+    await resetDb();
+    await mongoose.connection.db!.collection("sitesettings").insertOne({ key: "site" });
+    const s = await getSettings();
+    expect(s.pressCard?.orgName).toBe("DINAIDHIGAI");
+    expect(s.pressCard?.validityMonths).toBe(12);
+    expect(s.pressCard?.disclaimer).toContain("Not a government accreditation");
+    expect(s.publicSubmissions?.enabled).toBe(true);
   });
 });
 

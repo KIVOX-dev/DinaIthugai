@@ -15,7 +15,8 @@ export async function getSettings(): Promise<SettingsDoc> {
     }
     s = await SiteSettings.findOne({ key: "site" }).lean();
   }
-  return s as SettingsDoc;
+  // A settings document created before newer options existed lacks them: fill in the schema defaults on read.
+  return SiteSettings.hydrate(s).toObject({ minimize: false }) as unknown as SettingsDoc;
 }
 
 export async function updateSettings(patch: Record<string, unknown>) {

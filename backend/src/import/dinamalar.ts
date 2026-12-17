@@ -72,7 +72,8 @@ export function parseListing(html: string, path: string): string[] {
 export function parseStory(html: string, url: string): Story | null {
   const meta = (p: string) => html.match(new RegExp(`<meta property="${p}" content="([^"]*)"`))?.[1];
   const title = clean(meta("og:title") ?? "");
-  let paragraphs = [...html.matchAll(/<p class="[^"]*allow-copy[^"]*">([\s\S]*?)<\/p>/g)].map((m) => clean(m[1])).filter(Boolean);
+  // Body paragraphs carry the "allow-copy" class: <p> on older pages, <div> since December 2026.
+  let paragraphs = [...html.matchAll(/<(p|div) class="[^"]*allow-copy[^"]*">([\s\S]*?)<\/\1>/g)].map((m) => clean(m[2])).filter(Boolean);
   if (!paragraphs.length) {
     // Dinamalar Cinema: the whole article sits in one #reader-body block, paragraphs separated by <br>
     const body = html.match(/<div id="reader-body"[^>]*>([\s\S]*?)<\/div>/)?.[1];
@@ -113,8 +114,13 @@ export async function runDinamalarSource(source: { sections: string[]; perRun: n
       continue;
     }
     let taken = 0; // perRun applies per section so every district gets its share
+    let unreadable = 0; // several in a row means the page layout changed: stop instead of requesting every story
     for (const link of links) {
       if (taken >= source.perRun) break;
+      if (unreadable >= 3) {
+        ctx.result.errors.push(`${section.category}: story pages could not be read (Dinamalar may have changed its page layout)`);
+        break;
+      }
       const url = origin + link;
       ctx.result.checked++;
       if (await ctx.isKnown(url)) {
@@ -126,8 +132,10 @@ export async function runDinamalarSource(source: { sections: string[]; perRun: n
         const story = parseStory(await (await get(url)).text(), url);
         if (!story) {
           ctx.result.failed++;
+          unreadable++;
           continue;
         }
+        unreadable = 0;
         if (story.publishedAt && !isNaN(+story.publishedAt) && +story.publishedAt < Date.now() - IMPORTED_ARTICLE_DAYS * 86_400_000) {
           ctx.result.skipped++;
           continue;

@@ -1,3 +1,4 @@
+import { parseStory } from "../../src/import/dinamalar";
 import { describe, expect, it } from "vitest";
 import { mapCategory, parseFeed, parsePartnerArticle, toParagraphs } from "../../src/import/partners";
 
@@ -71,5 +72,13 @@ describe("mapCategory", () => {
     const biz = { defaultCategory: "business" };
     expect(mapCategory("https://x.test/news/general/whatsapp-scam-alert/articleshow/1.cms", "general", biz)).toBe("business");
     expect(mapCategory("https://x.test/markets/live-blog/1.cms", "markets", biz)).toBe("");
+  });
+});
+
+describe("Dinamalar story pages", () => {
+  const page = (tag: string) =>
+    `<meta property="og:title" content="தலைப்பு"><${tag} class="MuiTypography-root allow-copy css-1">முதல் பத்தி.<span class="dmr-pg"></span></${tag}><${tag} class="x allow-copy">இரண்டாம் பத்தி.</${tag}>`;
+  it.each(["p", "div"])("reads body paragraphs held in <%s> blocks", (tag) => {
+    expect(parseStory(page(tag), "https://www.dinamalar.com/news/x/123")?.paragraphs).toEqual(["முதல் பத்தி.", "இரண்டாம் பத்தி."]);
   });
 });
