@@ -38,7 +38,7 @@ export default async function AdminArticle({ params }: PageProps<"/admin/article
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="headline text-2xl sm:text-3xl">{article.title.en || article.title.ta || "(untitled)"}</h1>
+        <h1 className="headline text-2xl sm:text-3xl">{article.title.en || article.title.ta || (detail?.external?.originalTitle ? `[original] ${detail.external.originalTitle}` : "(untitled)")}</h1>
         <StatusBadge status={article.status} lang="en" />
         {article.source !== "staff" && <span className="rounded bg-paper px-2 py-0.5 text-xs font-bold text-ink2">{SOURCE_LABELS[article.source]?.en}</span>}
       </div>

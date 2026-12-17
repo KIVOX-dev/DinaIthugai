@@ -227,8 +227,8 @@ export async function cleanupUnusedMedia(olderThanHours = 24) {
   const cutoff = new Date(Date.now() - olderThanHours * 3600_000);
   const candidates = await MediaAsset.find({ createdAt: { $lt: cutoff }, article: { $exists: false } }).limit(500);
   let removed = 0;
-  const settings = await SiteSettings.findOne({ key: "site" }).select("logoMediaId pressCard.signatoryMediaId").lean();
-  const pinned = new Set([settings?.logoMediaId, settings?.pressCard?.signatoryMediaId].filter(Boolean).map(String));
+  const settings = await SiteSettings.findOne({ key: "site" }).select("logoMediaId pressCard.signatoryMediaId pressCard.cardFrontMediaId pressCard.cardBackMediaId").lean();
+  const pinned = new Set([settings?.logoMediaId, settings?.pressCard?.signatoryMediaId, settings?.pressCard?.cardFrontMediaId, settings?.pressCard?.cardBackMediaId].filter(Boolean).map(String));
   for (const m of candidates) {
     if (pinned.has(String(m._id))) continue;
     const inUse =

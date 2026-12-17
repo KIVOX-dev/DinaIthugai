@@ -58,19 +58,22 @@ export async function textImage(text: string, o: TextOpts): Promise<{ input: Buf
   return { input: data, width: info.width, height: info.height };
 }
 
-/** One-page PDF containing a single JPEG, sized in millimetres (no PDF library needed). */
-export function jpegToPdf(jpeg: Buffer, pxWidth: number, pxHeight: number, mmWidth: number, mmHeight: number): Buffer {
+/** PDF with one JPEG per page, each sized in millimetres (no PDF library needed). */
+export function jpegsToPdf(pages: { jpeg: Buffer; pxWidth: number; pxHeight: number; mmWidth: number; mmHeight: number }[]): Buffer {
   const pt = (mm: number) => Math.round((mm / 25.4) * 72 * 100) / 100;
-  const W = pt(mmWidth);
-  const H = pt(mmHeight);
-  const content = Buffer.from(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`);
-  const objs: Buffer[] = [
-    Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
-    Buffer.from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-    Buffer.from(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`),
-    Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${pxWidth} /Height ${pxHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`), jpeg, Buffer.from("\nendstream")]),
-    Buffer.concat([Buffer.from(`<< /Length ${content.length} >>\nstream\n`), content, Buffer.from("\nendstream")]),
-  ];
+  const stream = (dict: string, data: Buffer) => Buffer.concat([Buffer.from(`<< ${dict} /Length ${data.length} >>\nstream\n`), data, Buffer.from("\nendstream")]);
+  // objects: 1 catalog, 2 page tree, then three per page (page, image, contents)
+  const objs: Buffer[] = [Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"), Buffer.from(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] /Count ${pages.length} >>`)];
+  pages.forEach((p, i) => {
+    const n = 3 + i * 3;
+    const W = pt(p.mmWidth);
+    const H = pt(p.mmHeight);
+    objs.push(
+      Buffer.from(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${n + 1} 0 R >> >> /Contents ${n + 2} 0 R >>`),
+      stream(`/Type /XObject /Subtype /Image /Width ${p.pxWidth} /Height ${p.pxHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`, p.jpeg),
+      stream("", Buffer.from(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`)),
+    );
+  });
   const parts: Buffer[] = [Buffer.from("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", "latin1")];
   const offsets: number[] = [];
   let len = parts[0].length;
@@ -80,7 +83,6 @@ export function jpegToPdf(jpeg: Buffer, pxWidth: number, pxHeight: number, mmWid
     parts.push(b);
     len += b.length;
   });
-  const xref = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${len}\n%%EOF\n`;
-  parts.push(Buffer.from(xref));
+  parts.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${len}\n%%EOF\n`));
   return Buffer.concat(parts);
 }

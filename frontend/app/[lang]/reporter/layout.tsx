@@ -30,11 +30,11 @@ export default async function ReporterLayout({ children, params }: LayoutProps<"
       <nav aria-label={ta ? "செய்தியாளர்" : "Reporter"} className="no-scrollbar mb-4 flex gap-1 overflow-x-auto md:mb-0 md:flex-col">
         <p className="hidden px-3 pb-2 text-xs font-bold uppercase tracking-widest text-ink3 md:block">{ta ? "செய்தியாளர் பகுதி" : "Reporter desk"}</p>
         {nav.map(([href, label]) => (
-          <Link key={href} href={`/${lang}/reporter${href}`} className="whitespace-nowrap rounded px-3 py-2 text-sm font-medium no-underline hover:bg-paper2">
+          <Link key={href} href={`/${lang}/reporter${href}`} className="whitespace-nowrap rounded px-3 md:whitespace-normal py-2 text-sm font-medium no-underline hover:bg-paper2">
             {label}
           </Link>
         ))}
-        <Link href={`/${lang}/account`} className="whitespace-nowrap rounded px-3 py-2 text-sm font-medium no-underline hover:bg-paper2">
+        <Link href={`/${lang}/account`} className="whitespace-nowrap rounded px-3 md:whitespace-normal py-2 text-sm font-medium no-underline hover:bg-paper2">
           {ta ? "கணக்கு அமைப்புகள்" : "Account settings"}
         </Link>
       </nav>

@@ -92,6 +92,8 @@ const reporterApplicationSchema = new Schema<any>(
     fullName: { type: String, maxlength: 150 },
     photo: { type: Schema.Types.ObjectId, ref: "MediaAsset" }, // private until a press ID is issued
     dateOfBirth: Date,
+    fatherName: { type: String, maxlength: 150 }, // printed on the back of the ID card
+    bloodGroup: { type: String, maxlength: 5 },
     phone: { type: String, maxlength: 30 },
     email: { type: String, maxlength: 254 },
     address: { type: String, maxlength: 400 },
@@ -171,8 +173,11 @@ export const PressId = model<LooseDoc>("PressId", pressIdSchema);
 /* ---------- poster templates and generated posters ---------- */
 export const POSTER_FORMATS = ["1:1", "4:5", "9:16"] as const;
 const box = { x: Number, y: Number, w: Number, h: Number };
+const cutout = new Schema<any>({ ...box, r: Number }, { _id: false }); // template parts that stay above the photograph
 const textSlot = {
   ...box,
+  rotate: Number, // -90 writes bottom-to-top
+  valign: { type: String, enum: ["top", "middle"] },
   fontSize: Number,
   color: String,
   align: { type: String, enum: ["left", "centre", "right"] },
@@ -191,7 +196,7 @@ const posterTemplateSchema = new Schema<any>(
     configured: { type: Boolean, default: false }, // false until an admin has mapped the template's real areas
     photoLayer: { type: String, enum: ["below", "above"], default: "below" }, // below = template has a transparent window
     layout: {
-      photo: { ...box, fit: { type: String, enum: ["cover", "contain"], default: "cover" } },
+      photo: { ...box, fit: { type: String, enum: ["cover", "contain"], default: "cover" }, radius: Number, exclude: { type: [cutout], default: undefined } },
       headline: textSlot,
       date: textSlot,
       category: textSlot,

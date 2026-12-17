@@ -22,6 +22,7 @@ const need = (actor: Principal) => {
 };
 
 const box = z.object({ x: z.number().min(0), y: z.number().min(0), w: z.number().min(1), h: z.number().min(1) });
+const cutout = box.extend({ r: z.number().min(0).default(0) });
 const textSlot = box.extend({
   fontSize: z.number().min(8).max(300).default(48),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#ffffff"),
@@ -29,9 +30,11 @@ const textSlot = box.extend({
   weight: z.enum(["normal", "bold"]).default("bold"),
   maxLines: z.number().int().min(1).max(8).default(3),
   enabled: z.boolean().default(true),
+  rotate: z.union([z.literal(0), z.literal(-90)]).default(0),
+  valign: z.enum(["top", "middle"]).default("top"),
 });
 const layoutInput = z.object({
-  photo: box.extend({ fit: z.enum(["cover", "contain"]).default("cover") }),
+  photo: box.extend({ fit: z.enum(["cover", "contain"]).default("cover"), radius: z.number().min(0).optional(), exclude: z.array(cutout).max(8).optional() }),
   headline: textSlot,
   date: textSlot.partial().extend({ enabled: z.boolean().default(false) }).optional(),
   category: textSlot.partial().extend({ enabled: z.boolean().default(false) }).optional(),
@@ -62,6 +65,23 @@ export async function listTemplates(actor: Principal) {
   return { items: items.map((t) => templateDTO(t as LooseDoc)), pending: !items.some((t) => t.configured) };
 }
 
+/**
+ * Measured areas of the newspaper's own news template (artwork 3662 × 4089): photograph in the white panel with the
+ * masthead badge and side tab kept on top, headline in the black panel, date in the side tab. Scaled to the upload.
+ */
+const HOUSE = { width: 3662, height: 4089 };
+function houseLayout(width: number, height: number) {
+  if (Math.abs(width / height - HOUSE.width / HOUSE.height) > 0.01) return null;
+  const k = width / HOUSE.width;
+  const b = (x: number, y: number, w: number, h: number) => ({ x: Math.round(x * k), y: Math.round(y * k), w: Math.round(w * k), h: Math.round(h * k) });
+  const r = (v: number) => Math.round(v * k);
+  return {
+    photo: { ...b(243, 137, 3176, 1803), fit: "cover", radius: r(165), exclude: [{ ...b(1459, 60, 753, 214), r: r(50) }, { ...b(182, 262, 106, 612), r: r(32) }] },
+    headline: { ...b(400, 2120, 2862, 1440), fontSize: r(200), color: "#ffffff", align: "centre", weight: "bold", valign: "middle", enabled: true },
+    date: { ...b(197, 300, 76, 536), fontSize: r(60), color: "#ffffff", align: "centre", weight: "bold", valign: "middle", rotate: -90, enabled: true },
+  };
+}
+
 /** Upload a new template (or replace an existing template's artwork). Replacing clears "configured" until re-checked. */
 export async function uploadTemplate(actor: Principal, file: { buffer: Buffer; name?: string }, meta: { name?: string; format?: string; id?: string }) {
   need(actor);
@@ -72,12 +92,13 @@ export async function uploadTemplate(actor: Principal, file: { buffer: Buffer; n
   const m = await MediaAsset.findById(media.id).lean();
   const orig = m?.variants.find((v) => v.name === "orig");
   const dims = { width: orig?.width ?? m?.width, height: orig?.height ?? m?.height };
+  const preset = houseLayout(dims.width ?? 0, dims.height ?? 1);
   let t;
   if (meta.id) {
-    t = await PosterTemplate.findByIdAndUpdate(oid(meta.id), { $set: { image: media.id, ...dims, configured: false, format, ...(meta.name ? { name: plain(meta.name) } : {}) } }, { returnDocument: "after" });
+    t = await PosterTemplate.findByIdAndUpdate(oid(meta.id), { $set: { image: media.id, ...dims, configured: false, format, ...(preset ? { layout: preset, photoLayer: "above" } : {}), ...(meta.name ? { name: plain(meta.name) } : {}) } }, { returnDocument: "after" });
     if (!t) throw notFound();
   } else {
-    t = await PosterTemplate.create({ name: plain(meta.name || file.name || "Poster template"), format, image: media.id, ...dims, createdBy: actor.id, isDefault: !(await PosterTemplate.exists({ format })) });
+    t = await PosterTemplate.create({ name: plain(meta.name || file.name || "Poster template"), format, image: media.id, ...dims, createdBy: actor.id, isDefault: !(await PosterTemplate.exists({ format })), ...(preset ? { layout: preset, photoLayer: "above" } : {}) });
   }
   await audit(actor, meta.id ? "poster.template_replace" : "poster.template_upload", { type: "poster_template", id: String(t._id) });
   return templateDTO(t.toObject() as LooseDoc);
@@ -132,11 +153,21 @@ async function renderPoster(t: LooseDoc, article: LooseDoc, categoryName: string
 
   const photoBuf = await mediaBuffer(article.featuredImage, "orig");
   if (!photoBuf) throw new ServiceError("conflict", "The article's photograph is missing.");
-  const p = L.photo as { x: number; y: number; w: number; h: number; fit?: "cover" | "contain" };
-  const photo = await sharp(photoBuf)
-    .resize(Math.round(p.w), Math.round(p.h), { fit: p.fit ?? "cover", position: "attention", background: { r: 0, g: 0, b: 0, alpha: 0 } }) // never stretched
+  const p = L.photo as { x: number; y: number; w: number; h: number; fit?: "cover" | "contain"; radius?: number; exclude?: { x: number; y: number; w: number; h: number; r?: number }[] };
+  const pw = Math.round(p.w);
+  const ph = Math.round(p.h);
+  let photo = await sharp(photoBuf)
+    .resize(pw, ph, { fit: p.fit ?? "cover", position: "attention", background: { r: 0, g: 0, b: 0, alpha: 0 } }) // never stretched
+    .ensureAlpha()
     .png()
     .toBuffer();
+  if (p.radius || p.exclude?.length) {
+    // round the photo's corners to the frame and leave holes where the template's own badges must stay visible
+    const holes = (p.exclude ?? []).map((e) => `<rect x="${e.x - p.x}" y="${e.y - p.y}" width="${e.w}" height="${e.h}" rx="${e.r ?? 0}" fill="black"/>`).join("");
+    const rr = p.radius ?? 0; // the frame rounds the top corners only; the headline panel starts below
+    const mask = Buffer.from(`<svg width="${pw}" height="${ph}" xmlns="http://www.w3.org/2000/svg"><mask id="m"><path d="M0 ${ph}V${rr}A${rr} ${rr} 0 0 1 ${rr} 0H${pw - rr}A${rr} ${rr} 0 0 1 ${pw} ${rr}V${ph}Z" fill="white"/>${holes}</mask><rect width="${pw}" height="${ph}" fill="white" mask="url(#m)"/></svg>`);
+    photo = await sharp(photo).composite([{ input: mask, blend: "dest-in" }]).png().toBuffer();
+  }
 
   const layers: OverlayOptions[] = [];
   const base = t.photoLayer === "above" ? template : await sharp({ create: { width: W, height: H, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } }).png().toBuffer();
@@ -149,14 +180,21 @@ async function renderPoster(t: LooseDoc, article: LooseDoc, categoryName: string
   const slotText = async (slot: Record<string, unknown> | undefined, text: string, fit = false) => {
     // unmapped slots (no box) are simply not drawn
     if (!slot || slot.enabled === false || !text || !(Number(slot.w) > 0) || !(Number(slot.h) > 0)) return;
-    const s = slot as { x: number; y: number; w: number; h: number; fontSize?: number; color?: string; align?: "left" | "centre" | "right"; weight?: "normal" | "bold" };
-    const img = await textImage(text, { width: s.w, height: fit ? s.h : undefined, size: s.fontSize ?? 40, color: s.color, align: s.align, weight: s.weight === "normal" ? "normal" : "bold" });
+    const s = slot as { x: number; y: number; w: number; h: number; fontSize?: number; color?: string; align?: "left" | "centre" | "right"; weight?: "normal" | "bold"; rotate?: number; valign?: "top" | "middle" };
+    const turned = s.rotate === -90;
+    const along = turned ? s.h : s.w; // the direction the words run
+    const across = turned ? s.w : s.h;
+    const img = await textImage(text, { width: along, height: fit ? across : undefined, size: s.fontSize ?? 40, color: s.color, align: s.align, weight: s.weight === "normal" ? "normal" : "bold" });
     if (!img) return;
     // keep text inside its box: shrink rather than overflow or distort
-    const input = img.height > s.h || img.width > s.w ? await sharp(img.input).resize(Math.round(s.w), Math.round(s.h), { fit: "inside" }).png().toBuffer() : img.input;
+    let input = img.height > across || img.width > along ? await sharp(img.input).resize(Math.round(along), Math.round(across), { fit: "inside" }).png().toBuffer() : img.input;
+    if (turned) input = await sharp(input).rotate(-90).png().toBuffer();
     const meta = await sharp(input).metadata();
-    const dx = s.align === "centre" ? (s.w - (meta.width ?? s.w)) / 2 : s.align === "right" ? s.w - (meta.width ?? s.w) : 0;
-    layers.push({ input, left: Math.round(s.x + dx), top: Math.round(s.y) });
+    const w = meta.width ?? s.w;
+    const h = meta.height ?? s.h;
+    const dx = turned || s.align === "centre" ? (s.w - w) / 2 : s.align === "right" ? s.w - w : 0;
+    const dy = turned || s.valign === "middle" ? (s.h - h) / 2 : 0;
+    layers.push({ input, left: Math.round(s.x + Math.max(0, dx)), top: Math.round(s.y + Math.max(0, dy)) });
   };
 
   const lang = (article.preferredLanguage as "ta" | "en") ?? "ta";

@@ -138,7 +138,12 @@ platformSettingsRouter.use(requireStaff, requirePerm("settings.manage"));
 platformSettingsRouter.get("/", async (_req, res) => {
   const s = await getSettings();
   res.json({
-    pressCard: { ...(s.pressCard ?? {}), signatoryUrl: s.pressCard?.signatoryMediaId ? mediaUrl(s.pressCard.signatoryMediaId, "md") : undefined },
+    pressCard: {
+      ...(s.pressCard ?? {}),
+      signatoryUrl: s.pressCard?.signatoryMediaId ? mediaUrl(s.pressCard.signatoryMediaId, "md") : undefined,
+      cardFrontUrl: s.pressCard?.cardFrontMediaId ? mediaUrl(s.pressCard.cardFrontMediaId, "md") : undefined,
+      cardBackUrl: s.pressCard?.cardBackMediaId ? mediaUrl(s.pressCard.cardBackMediaId, "md") : undefined,
+    },
     publicSubmissions: s.publicSubmissions ?? { enabled: true, allowAnonymous: true, requireContact: false, maxFiles: 6 },
   });
 });
@@ -178,6 +183,22 @@ platformSettingsRouter.post("/signatory", one.single("file"), async (req, res) =
   await updateSettings({ "pressCard.signatoryMediaId": m.id });
   await audit(actor, "settings.signatory", { type: "media", id: m.id });
   res.json({ signatoryUrl: mediaUrl(m.id, "md") });
+});
+
+/** The newspaper's own ID card artwork. Private: the back carries the authorised signature. Administrators only. */
+platformSettingsRouter.post("/card-artwork/:side", one.single("file"), async (req, res) => {
+  const actor = user(req);
+  if (!["admin", "super_admin"].includes(actor.role)) throw forbidden("Only an administrator can change the ID card artwork.");
+  const side = z.enum(["front", "back"]).parse(param(req, "side"));
+  const f = need(req);
+  const m = await uploadImage(actor, { buffer: f.buffer, name: f.originalname }, {}, { skipRateLimit: true });
+  if (!m.width || !m.height || Math.abs(m.width / m.height - 638 / 993) > 0.02) {
+    throw new ServiceError("invalid", "The card artwork must keep the portrait proportion of the original design (638 × 993).", { file: "v.invalid" });
+  }
+  await MediaAsset.updateOne({ _id: m.id }, { $set: { "rights.source": "admin", "rights.note": `ID card artwork (${side})` } });
+  await updateSettings({ [side === "front" ? "pressCard.cardFrontMediaId" : "pressCard.cardBackMediaId"]: m.id });
+  await audit(actor, "settings.card_artwork", { type: "media", id: m.id }, { side });
+  res.json({ url: mediaUrl(m.id, "md") });
 });
 
 /* -------------------------------------- reporter (self) -------------------------------------- */

@@ -1,6 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { SOURCE_LABELS } from "@/lib/shared/article-states";
 import { api } from "@/lib/client-api";
 import { fmt } from "@/lib/admin-format";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -63,7 +64,7 @@ export function WorkflowPanel({ article, allowed, editors }: { article: EditArti
           <StatusBadge status={article.status} lang="en" />
         </div>
         <p className="mt-1 text-xs text-ink3">
-          {article.source === "community" ? `Community submission${article.submitter ? ` by ${article.submitter.name}` : ""}` : "Staff article"} · revision {article.revision}
+          {SOURCE_LABELS[article.source].en}{article.source !== "staff" && article.submitter ? ` by ${article.submitter.name}` : ""} · revision {article.revision}
           {article.scheduledAt && article.status === "scheduled" && ` · goes live ${fmt(article.scheduledAt)}`}
           {article.publishedAt && article.status === "published" && ` · published ${fmt(article.publishedAt)}`}
         </p>
@@ -95,7 +96,7 @@ export function WorkflowPanel({ article, allowed, editors }: { article: EditArti
                 </button>
               ))}
             </div>
-            {article.source === "community" && article.status !== "published" && <p className="text-xs text-ink3">Approving does not publish. Publishing is a separate, explicit action.</p>}
+            {article.source !== "staff" && article.status !== "published" && <p className="text-xs text-ink3">Approving does not publish. Publishing is a separate, explicit action.</p>}
           </div>
         )}
       </section>

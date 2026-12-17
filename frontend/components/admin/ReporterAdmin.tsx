@@ -28,7 +28,7 @@ export function ReporterAdmin({ data }: { data: ApplicationDetail }) {
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
-  const [edit, setEdit] = useState({ fullName: a.fullName, phone: a.phone, district: a.district, city: a.city, region: a.region, designation: a.designation });
+  const [edit, setEdit] = useState({ fullName: a.fullName, phone: a.phone, district: a.district, city: a.city, region: a.region, designation: a.designation, fatherName: a.fatherName, bloodGroup: a.bloodGroup, address: a.address });
   const v = a.verification ?? { phoneVerified: false, emailVerified: false, identityVerified: false, duplicatesChecked: false, regionReviewed: false };
 
   async function run(path: string, body: unknown, ok: string, method?: string) {
@@ -90,6 +90,10 @@ export function ReporterAdmin({ data }: { data: ApplicationDetail }) {
                 </dd>
                 <dt className="text-ink3">Date of birth</dt>
                 <dd>{a.dateOfBirth || "—"}</dd>
+                <dt className="text-ink3">Father&apos;s name</dt>
+                <dd>{a.fatherName || "—"}</dd>
+                <dt className="text-ink3">Blood group</dt>
+                <dd>{a.bloodGroup || "—"}</dd>
                 <dt className="text-ink3">Address</dt>
                 <dd>{a.address || "—"}</dd>
                 <dt className="text-ink3">District / town</dt>

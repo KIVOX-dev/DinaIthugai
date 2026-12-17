@@ -33,7 +33,8 @@ export function verifyUrl(token: string) {
 
 export async function formatPressNumber(format: string) {
   const year = new Date().getFullYear();
-  const seq = await nextSeq(`pressid:${year}`);
+  // the sequence restarts each year only when the year is part of the number, otherwise numbers would repeat
+  const seq = await nextSeq(format.includes("{YYYY}") ? `pressid:${year}` : "pressid");
   return format
     .replace(/\{YYYY\}/g, String(year))
     .replace(/\{SEQ(\d)?\}/g, (_, d) => String(seq).padStart(Number(d ?? 4), "0"));
@@ -77,6 +78,8 @@ const appDTO = (a: LooseDoc, docs: LooseDoc[] = [], forAdmin = false) => ({
   photoUrl: a.photo ? mediaUrl(a.photo, "md") : undefined,
   photoId: a.photo ? String(a.photo) : undefined,
   dateOfBirth: a.dateOfBirth ? (a.dateOfBirth as Date).toISOString().slice(0, 10) : "",
+  fatherName: a.fatherName ?? "",
+  bloodGroup: a.bloodGroup ?? "",
   phone: a.phone ?? "",
   email: a.email ?? "",
   address: a.address ?? "",
@@ -107,6 +110,8 @@ const appDTO = (a: LooseDoc, docs: LooseDoc[] = [], forAdmin = false) => ({
 const appInput = z.object({
   fullName: z.string().trim().min(3, "v.required").max(150),
   dateOfBirth: z.string().trim().max(10).optional(),
+  fatherName: z.string().trim().max(150).optional(),
+  bloodGroup: z.enum(["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]).optional(),
   phone: z.string().trim().regex(/^\+?[0-9 ]{8,16}$/, "v.phone"),
   email: z.string().trim().email("v.email").max(254),
   address: z.string().trim().max(400).optional(),
@@ -145,6 +150,8 @@ export async function saveMyApplication(actor: Principal, raw: unknown) {
   const fields: Record<string, unknown> = {
     fullName: plain(d.fullName),
     dateOfBirth: dob,
+    fatherName: d.fatherName ? plain(d.fatherName) : undefined,
+    bloodGroup: d.bloodGroup || undefined,
     phone: d.phone.replace(/\s+/g, ""),
     email: d.email.toLowerCase(),
     address: d.address ? plain(d.address) : undefined,
@@ -541,6 +548,9 @@ const editInput = z.object({
   city: z.string().trim().max(100).optional(),
   region: z.string().trim().max(150).optional(),
   designation: z.string().trim().max(100).optional(),
+  fatherName: z.string().trim().max(150).optional(),
+  bloodGroup: z.string().trim().max(5).optional(),
+  address: z.string().trim().max(400).optional(),
 });
 
 export async function editReporter(actor: Principal, id: string, raw: unknown) {
@@ -608,7 +618,7 @@ async function issuePressIdFor(actor: Principal, a: LooseDoc, keepNumber?: strin
   const card = await PressId.create({
     reporter: a.user,
     application: a._id,
-    number: keepNumber ?? (await formatPressNumber(s.pressCard?.numberFormat || "DINA-{YYYY}-{SEQ4}")),
+    number: keepNumber ?? (await formatPressNumber(s.pressCard?.numberFormat || "DI{SEQ4}")),
     token: newToken(),
     status: "active",
     designation: a.designation,

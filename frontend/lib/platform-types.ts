@@ -130,6 +130,8 @@ export type ReporterApplication = {
   photoUrl?: string;
   photoId?: string;
   dateOfBirth: string;
+  fatherName: string;
+  bloodGroup: string;
   phone: string;
   email: string;
   address: string;

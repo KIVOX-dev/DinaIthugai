@@ -38,13 +38,19 @@ External stories also need a successful AI rewrite (or a manual one) and any dup
 
 ## Press IDs
 
+- Upload the newspaper's card artwork (front and back) under Admin → Press card & public reports. Cards then use that design; until both sides are uploaded a plain fallback card is produced. The files are stored privately and are not in this repository, because the back carries the authorised signature.
+- The signature, office address and instructions are part of the artwork. The "signatory image" setting is used on the verification page only.
+- Numbers follow the format setting (default `DI{SEQ4}`, matching the card's "ID No." badge).
+- Father's name, date of birth, address, mobile and blood group come from the reporter's application; an admin can edit them.
+- The card design has no government-accreditation disclaimer; it appears on the verification page.
+
 - Set the organisation details, number format, validity and signatory image under Admin → Press card & public reports.
 - The QR code holds only a random token. The verification page reads the live status each time.
 - Revoked and replaced cards never become valid again.
 
 ## Posters
 
-Upload the newspaper's template under Admin → Posters, enter each area's position in template pixels, and tick "use it for posters". Generation is refused until then. Posters are only made from published articles.
+Upload the newspaper's template under Admin → Posters. The current news template is recognised and its areas are filled in automatically (photograph, headline, date in the side tab); check the preview boxes and tick "use it for posters". For any other design, enter each area's position in template pixels, and tick "use it for posters". Generation is refused until then. Posters are only made from published articles.
 
 ## Public pages
 
@@ -58,5 +64,4 @@ Upload the newspaper's template under Admin → Posters, enter each area's posit
 ## Not included
 
 - SMS or OTP verification of phone numbers: an admin records it by hand.
-- Poster layout: it depends on your template.
 - Anything after Module 12 of the brief, which was cut off.

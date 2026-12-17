@@ -89,9 +89,11 @@ const settingsSchema = new Schema<any>(
       orgAddress: { type: String, default: "" },
       orgPhone: { type: String, default: "" },
       orgWebsite: { type: String, default: "" },
-      numberFormat: { type: String, default: "DINA-{YYYY}-{SEQ4}" },
+      numberFormat: { type: String, default: "DI{SEQ4}" },
       validityMonths: { type: Number, default: 12 },
       signatoryMediaId: { type: Schema.Types.ObjectId, ref: "MediaAsset" },
+      cardFrontMediaId: { type: Schema.Types.ObjectId, ref: "MediaAsset" }, // the newspaper's own ID card artwork
+      cardBackMediaId: { type: Schema.Types.ObjectId, ref: "MediaAsset" },
       signatoryName: { type: String, default: "" },
       signatoryTitle: { type: String, default: "Authorised Signatory" },
       disclaimer: {
@@ -143,6 +145,8 @@ export type PressCardSettings = {
   numberFormat: string;
   validityMonths: number;
   signatoryMediaId?: mongoose.Types.ObjectId | null;
+  cardFrontMediaId?: mongoose.Types.ObjectId | null;
+  cardBackMediaId?: mongoose.Types.ObjectId | null;
   signatoryName: string;
   signatoryTitle: string;
   disclaimer: string;

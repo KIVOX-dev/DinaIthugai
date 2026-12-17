@@ -204,7 +204,7 @@ describe("reporters: application, cross-verification, press ID and QR verificati
     expect(isStaff(reporter)).toBe(false); // reporters work from their own dashboard, not /admin
 
     const card = await PressId.findOne({ reporter: applicant.id }).lean();
-    expect(card?.number).toMatch(/^DINA-\d{4}-0001$/);
+    expect(card?.number).toBe("DI0001");
     expect(card?.token).toHaveLength(43);
     expect((await verifyPressId(card!.token)).status).toBe("VERIFIED_ACTIVE");
     const photo = await getMediaForDelivery(String(app!.photo), "md", null);

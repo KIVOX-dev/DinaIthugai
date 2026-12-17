@@ -3,7 +3,8 @@ import QRCode from "qrcode";
 import sharp, { type OverlayOptions } from "sharp";
 import { MediaAsset } from "../models";
 import { getStorageFor } from "../storage";
-import { BRAND, jpegToPdf, logoFile, textImage } from "../render/text";
+import { BRAND, jpegsToPdf, logoFile, textImage } from "../render/text";
+import { renderArtworkCard } from "./card-artwork";
 import type { PublicStatus } from "./service";
 
 const W = 1012;
@@ -20,15 +21,34 @@ export async function mediaBuffer(id: unknown, variant = "lg"): Promise<Buffer |
 
 const fmt = (d: Date) => new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }).format(d);
 
-type CardInput = {
+export type CardInput = {
   card: { number: string; designation?: string; region?: string; issuedAt: Date; expiresAt: Date };
-  app: { fullName?: string; photo?: unknown } | null;
-  settings?: { orgName?: string; orgWebsite?: string; orgPhone?: string; signatoryMediaId?: unknown; signatoryName?: string; signatoryTitle?: string; disclaimer?: string } | null;
+  app: { fullName?: string; photo?: unknown; fatherName?: string; bloodGroup?: string; dateOfBirth?: Date; address?: string; city?: string; district?: string; phone?: string } | null;
+  settings?: { orgName?: string; orgWebsite?: string; orgPhone?: string; signatoryMediaId?: unknown; cardFrontMediaId?: unknown; cardBackMediaId?: unknown; signatoryName?: string; signatoryTitle?: string; disclaimer?: string } | null;
   verify: string;
   status: PublicStatus;
 };
 
+/** Both faces of the newspaper's own card, when its artwork has been uploaded; otherwise null. */
+async function artworkFaces(d: CardInput) {
+  const [front, back] = await Promise.all([mediaBuffer(d.settings?.cardFrontMediaId, "orig"), mediaBuffer(d.settings?.cardBackMediaId, "orig")]);
+  return front && back ? renderArtworkCard(d, front, back, await mediaBuffer(d.app?.photo, "md")) : null;
+}
+
 export async function renderCardPng(d: CardInput): Promise<Buffer> {
+  const faces = await artworkFaces(d);
+  if (faces) {
+    const { width = 0, height = 0 } = await sharp(faces.front).metadata();
+    const gap = 40;
+    return sharp({ create: { width: width * 2 + gap, height, channels: 4, background: "#ffffff" } })
+      .composite([{ input: faces.front, left: 0, top: 0 }, { input: faces.back, left: width + gap, top: 0 }])
+      .png()
+      .toBuffer();
+  }
+  return renderGenericCard(d);
+}
+
+async function renderGenericCard(d: CardInput): Promise<Buffer> {
   const layers: OverlayOptions[] = [];
   const add = (img: { input: Buffer } | null, left: number, top: number) => img && layers.push({ input: img.input, left: Math.round(left), top: Math.round(top) });
   /** Places rendered text centred inside a box (sharp returns text at its natural size). */
@@ -95,7 +115,15 @@ export async function renderCardPng(d: CardInput): Promise<Buffer> {
 }
 
 export async function renderCardPdf(d: CardInput): Promise<Buffer> {
-  const png = await renderCardPng(d);
-  const jpeg = await sharp(png).flatten({ background: "#ffffff" }).jpeg({ quality: 92 }).toBuffer();
-  return jpegToPdf(jpeg, W, H, 85.6, 54);
+  const faces = await artworkFaces(d);
+  const pngs = faces ? [faces.front, faces.back] : [await renderGenericCard(d)];
+  const pages = await Promise.all(
+    pngs.map(async (png) => {
+      const { data, info } = await sharp(png).flatten({ background: "#ffffff" }).jpeg({ quality: 94 }).toBuffer({ resolveWithObject: true });
+      // portrait artwork prints 54 mm wide, the landscape fallback 85.6 mm wide; the other side keeps its proportion
+      const mmWidth = info.width < info.height ? 54 : 85.6;
+      return { jpeg: data, pxWidth: info.width, pxHeight: info.height, mmWidth, mmHeight: (mmWidth * info.height) / info.width };
+    }),
+  );
+  return jpegsToPdf(pages);
 }

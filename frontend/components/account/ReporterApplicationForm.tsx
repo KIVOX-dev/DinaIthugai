@@ -11,7 +11,10 @@ const T = {
     details: "தனிப்பட்ட விவரங்கள்",
     fullName: "முழுப் பெயர் (அரசு ஆவணத்தில் உள்ளபடி)",
     dob: "பிறந்த தேதி",
-    dobHint: "தகுதி சரிபார்ப்புக்குத் தேவைப்பட்டால் மட்டும்",
+    father: "தந்தை பெயர்",
+    blood: "இரத்த வகை",
+    onCard: "அடையாள அட்டையின் பின்புறம் அச்சிடப்படும்",
+    dobHint: "அடையாள அட்டையின் பின்புறம் அச்சிடப்படும்",
     phone: "கைபேசி எண்",
     email: "மின்னஞ்சல்",
     address: "முகவரி",
@@ -45,7 +48,10 @@ const T = {
     details: "Personal details",
     fullName: "Full legal name (as on your ID)",
     dob: "Date of birth",
-    dobHint: "Only if needed for eligibility",
+    father: "Father's name",
+    blood: "Blood group",
+    onCard: "Printed on the back of your ID card",
+    dobHint: "Printed on the back of your ID card",
     phone: "Mobile number",
     email: "Email",
     address: "Address",
@@ -94,6 +100,8 @@ export function ReporterApplicationForm({ lang, initial, defaults }: { lang: Loc
   const [f, setF] = useState({
     fullName: a?.fullName || defaults.name,
     dateOfBirth: a?.dateOfBirth ?? "",
+    fatherName: a?.fatherName ?? "",
+    bloodGroup: a?.bloodGroup ?? "",
     phone: a?.phone ?? "",
     email: a?.email || defaults.email,
     address: a?.address ?? "",
@@ -166,12 +174,21 @@ export function ReporterApplicationForm({ lang, initial, defaults }: { lang: Loc
           <TextField id="phone" lang={lang} label={t.phone} type="tel" value={f.phone} onChange={(e) => set({ phone: e.target.value })} error={errors.phone} autoComplete="tel" />
           <TextField id="email" lang={lang} label={t.email} type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} error={errors.email} />
           <TextField id="dob" lang={lang} label={t.dob} type="date" value={f.dateOfBirth} onChange={(e) => set({ dateOfBirth: e.target.value })} hint={t.dobHint} optional={t.optional} />
+          <TextField id="fatherName" lang={lang} label={t.father} value={f.fatherName} onChange={(e) => set({ fatherName: e.target.value })} error={errors.fatherName} hint={t.onCard} optional={t.optional} />
+          <SelectField id="bloodGroup" lang={lang} label={t.blood} value={f.bloodGroup} onChange={(e) => set({ bloodGroup: e.target.value })} hint={t.onCard} optional={t.optional}>
+            <option value="">—</option>
+            {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </SelectField>
           <TextField id="district" lang={lang} label={t.district} value={f.district} onChange={(e) => set({ district: e.target.value })} error={errors.district} />
           <TextField id="city" lang={lang} label={t.city} value={f.city} onChange={(e) => set({ city: e.target.value })} error={errors.city} />
           <TextField id="region" lang={lang} label={t.region} value={f.region} onChange={(e) => set({ region: e.target.value })} error={errors.region} />
           <TextField id="designation" lang={lang} label={t.designation} value={f.designation} onChange={(e) => set({ designation: e.target.value })} error={errors.designation} hint={t.designationHint} />
         </div>
-        <TextArea id="address" lang={lang} label={t.address} rows={2} value={f.address} onChange={(e) => set({ address: e.target.value })} optional={t.optional} />
+        <TextArea id="address" lang={lang} label={t.address} rows={2} value={f.address} onChange={(e) => set({ address: e.target.value })} hint={t.onCard} optional={t.optional} />
       </fieldset>
 
       <fieldset disabled={!editable} className="space-y-3 rounded border border-rule bg-paper p-4">
